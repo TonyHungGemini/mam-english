@@ -78,8 +78,10 @@ import {
   AZURE_VOICES,
   AZURE_REGIONS,
   AZURE_DEFAULT_VOICE,
+  AZURE_FREE_VOICE,
   isAzureVoice,
   azureVoiceId,
+  azureVoice,
   azureVoiceLabel,
   azureTts,
   normalizeRegion,
@@ -2819,10 +2821,11 @@ function settingsHtml(focus) {
         .map((v) => `<option value="${esc(v.id)}" ${v.id === ttsVoice ? 'selected' : ''}>${esc(voiceLabel(v.id))}</option>`)
         .join('')}</optgroup>`
   ).join('');
-  const azureGroup = `<optgroup label="Azure HD — giọng Microsoft${hasAzure() ? '' : ' (cần khoá)'}">${AZURE_VOICES.map(
+  const azureGroup = `<optgroup label="Azure — giọng Microsoft${hasAzure() ? '' : ' (cần khoá)'}">${AZURE_VOICES.map(
     (v) => `<option value="${esc(AZURE_PREFIX + v.id)}" ${AZURE_PREFIX + v.id === ttsVoice ? 'selected' : ''}>${esc(azureVoiceLabel(v.id))}</option>`
   ).join('')}</optgroup>`;
   const ttsVoiceOpts = localGroup + geminiGroups + azureGroup;
+  const curAzVoice = isAzureVoice(ttsVoice) && azureVoice(azureVoiceId(ttsVoice)) ? azureVoiceId(ttsVoice) : AZURE_DEFAULT_VOICE;
   return `
   <div class="sheet-head"><h2>Cài đặt</h2><button class="icon-btn" data-close-sheet="1" type="button" aria-label="Đóng">${icon('x', 22)}</button></div>
   <section class="set-sec ${focus === 'ai' ? 'focus' : ''}" id="sec-ai">
@@ -2847,25 +2850,30 @@ function settingsHtml(focus) {
     <p class="privacy">${icon('lock', 13)} Khoá chỉ nằm trên máy này, chỉ gửi tới Google khi gọi AI.</p>
   </section>
   <section class="set-sec ${focus === 'azure' ? 'focus' : ''}" id="sec-azure">
-    <h3>${icon('headphones', 17)} Giọng Azure HD <span class="badge ${hasAzure() ? 'on' : ''}">${hasAzure() ? 'Đang bật' : 'Chưa bật'}</span></h3>
-    <p class="set-note">Azure Speech (Microsoft) có dòng giọng HD nghe tự nhiên như người thật. Cần khoá và vùng của một tài nguyên Speech trong Azure: bản miễn phí F0 có 0,5 triệu ký tự Neural mỗi tháng; giọng HD có thể tính phí riêng (khoảng 22 USD/1 triệu ký tự).</p>
-    <a class="howto-link" href="https://portal.azure.com/" target="_blank" rel="noopener">Tạo tài nguyên Speech trong Azure Portal →</a>
+    <h3>${icon('headphones', 17)} Giọng Azure <span class="badge ${hasAzure() ? 'on' : ''}">${hasAzure() ? 'Đang bật' : 'Chưa bật'}</span></h3>
+    <p class="set-note">Azure Speech (Microsoft) có giọng đọc tự nhiên như người thật. Tạo miễn phí tại <b>portal.azure.com</b> → <i>Create a resource</i> → tìm <b>Speech</b> → chọn mức <b>Free F0</b> (không cần thẻ) → mở <i>Keys and Endpoint</i> → lấy <b>Key 1</b> và <b>Location</b>. Bản F0 miễn phí 0,5 triệu ký tự giọng Neural mỗi tháng; giọng HD có thể tính phí riêng (khoảng 22 USD/1 triệu ký tự).</p>
+    <a class="howto-link" href="https://portal.azure.com/" target="_blank" rel="noopener">Mở Azure Portal →</a>
     <label class="field"><span>Khoá Azure</span>
       <div class="key-row">
-        <input id="set-azure-key" type="password" placeholder="Khoá Speech…" autocomplete="off" spellcheck="false" value="${esc(st.azureKey || '')}">
+        <input id="set-azure-key" type="password" placeholder="Dán Key 1…" autocomplete="off" spellcheck="false" value="${esc(st.azureKey || '')}">
         <button class="icon-btn" id="btn-toggle-azure-key" type="button" aria-label="Hiện hoặc ẩn khoá">${icon('eye', 19)}</button>
       </div>
     </label>
-    <label class="field"><span>Vùng (region)</span>
+    <label class="field"><span>Vùng (Location)</span>
       <input id="set-azure-region" type="text" list="azure-region-list" placeholder="eastus" autocomplete="off" spellcheck="false" value="${esc(st.azureRegion || '')}">
       <datalist id="azure-region-list">${AZURE_REGIONS.map((r) => `<option value="${esc(r)}"></option>`).join('')}</datalist>
     </label>
+    <label class="field"><span>Giọng Azure</span>
+      <select id="set-azure-voice">${AZURE_VOICES.map(
+        (v) => `<option value="${esc(v.id)}" ${v.id === curAzVoice ? 'selected' : ''}>${esc(azureVoiceLabel(v.id))}</option>`
+      ).join('')}</select>
+    </label>
     <div class="set-row">
-      <button class="btn btn-soft btn-sm" id="btn-azure-save" type="button">${icon('check', 16)} Lưu &amp; kiểm tra</button>
+      <button class="btn btn-soft btn-sm" id="btn-azure-save" type="button">${icon('check', 16)} Lưu &amp; nghe thử</button>
       ${st.azureKey || st.azureRegion ? `<button class="btn btn-ghost btn-sm" id="btn-azure-clear" type="button">Xoá khoá</button>` : ''}
     </div>
     <p class="set-status" id="azure-test-result"></p>
-    <p class="privacy">${icon('lock', 13)} Khoá chỉ nằm trên máy này, chỉ gửi tới Microsoft khi chọn giọng Azure.</p>
+    <p class="privacy">${icon('lock', 13)} Khoá chỉ nằm trên máy này, chỉ gửi tới Microsoft khi chọn giọng Azure. Lưu xong Mầm tự chuyển sang giọng Azure; xoá khoá thì quay lại giọng cũ.</p>
   </section>
   <section class="set-sec">
     <h3>Học tập</h3>
@@ -2884,7 +2892,7 @@ function settingsHtml(focus) {
   </section>
   <section class="set-sec">
     <h3>${icon('volume', 17)} Giọng đọc</h3>
-    <p class="set-note">Giọng <b>miễn phí</b> (mã nguồn mở Piper) đọc ngay trong máy: không giới hạn lượt, không cần khoá, chỉ tải giọng (~60 MB) một lần khi nghe lần đầu. Giọng <b>Gemini</b> tự nhiên hơn nhưng khoá miễn phí chỉ có chừng 10–20 lượt mỗi ngày — hết lượt Mầm tự chuyển sang giọng miễn phí trong máy. Giọng <b>Azure HD</b> (Microsoft) cần khoá + vùng Azure, hết lượt hoặc lỗi cũng tự chuyển sang giọng miễn phí trong máy.</p>
+    <p class="set-note">Giọng <b>miễn phí</b> (mã nguồn mở Piper) đọc ngay trong máy: không giới hạn lượt, không cần khoá, chỉ tải giọng (~60 MB) một lần khi nghe lần đầu. Giọng <b>Gemini</b> tự nhiên hơn nhưng khoá miễn phí chỉ có chừng 10–20 lượt mỗi ngày — hết lượt Mầm tự chuyển sang giọng miễn phí trong máy. Giọng <b>Azure</b> (Microsoft) dùng khoá + vùng Azure, hết lượt hoặc lỗi cũng tự chuyển sang giọng miễn phí trong máy.</p>
     <label class="field"><span>Chất giọng</span><select id="set-tts-voice">${ttsVoiceOpts}</select></label>
     <p class="set-status" id="tts-free-status"></p>
     <label class="field"><span>${hasAI() ? 'Giọng máy dự phòng' : 'Giọng tiếng Anh trong máy'}</span><select id="set-voice">${voiceOpts}</select></label>
@@ -2906,7 +2914,7 @@ function settingsHtml(focus) {
   </section>
   <section class="set-sec about">
     <h3>${icon('sprout', 17)} Giới thiệu</h3>
-    <p class="set-note"><b>Mầm</b> · Tiếng Anh tự mọc mỗi ngày. Bản 1.4.<br>Học bằng nghe, đọc và gặp lại — không ngữ pháp, không học thuộc.</p>
+    <p class="set-note"><b>Mầm</b> · Tiếng Anh tự mọc mỗi ngày. Bản 1.5.<br>Học bằng nghe, đọc và gặp lại — không ngữ pháp, không học thuộc.</p>
   </section>`;
 }
 
@@ -2966,9 +2974,19 @@ function bindSettings(sheet, focus) {
 
   const azKeyInput = q('#set-azure-key');
   const azRegionInput = q('#set-azure-region');
+  const azVoiceSel = q('#set-azure-voice');
   const azResult = q('#azure-test-result');
+  const AZURE_TEST_TEXT = 'Hello! This is how I sound.';
   q('#btn-toggle-azure-key')?.addEventListener('click', () => {
     if (azKeyInput) azKeyInput.type = azKeyInput.type === 'password' ? 'text' : 'password';
+  });
+  azVoiceSel?.addEventListener('change', () => {
+    if (!hasAzure()) return;
+    S.settings.ttsVoice = AZURE_PREFIX + azVoiceSel.value;
+    persist();
+    const mainSel = q('#set-tts-voice');
+    if (mainSel) mainSel.value = S.settings.ttsVoice;
+    refreshFreeStatus();
   });
   q('#btn-azure-save')?.addEventListener('click', async () => {
     const key = azKeyInput?.value.trim() || '';
@@ -2983,20 +3001,39 @@ function bindSettings(sheet, focus) {
       azResult.className = 'set-status err';
       return;
     }
+    const chosen = azVoiceSel?.value && azureVoice(azVoiceSel.value) ? azVoiceSel.value : AZURE_DEFAULT_VOICE;
     azResult.textContent = 'Đang kiểm tra kết nối…';
     azResult.className = 'set-status';
+    let voiceUsed = chosen;
+    let downgraded = false;
     try {
-      await azureTts({ key, region, voice: AZURE_DEFAULT_VOICE, text: 'Hello! This is how I sound.' });
+      let blob;
+      try {
+        blob = await azureTts({ key, region, voice: chosen, text: AZURE_TEST_TEXT });
+      } catch (e) {
+        const tierIssue = ['voice', 'invalid', 'unknown'].includes(e?.code);
+        if (chosen === AZURE_FREE_VOICE || !tierIssue) throw e;
+        blob = await azureTts({ key, region, voice: AZURE_FREE_VOICE, text: AZURE_TEST_TEXT });
+        voiceUsed = AZURE_FREE_VOICE;
+        downgraded = true;
+      }
       S.settings.azureKey = key;
       S.settings.azureRegion = region;
+      S.settings.ttsVoice = AZURE_PREFIX + voiceUsed;
       persist();
+      stopVoice();
+      const url = await saveTtsBlob(ttsCacheKey(AZURE_TEST_TEXT, S.settings.ttsVoice), blob);
+      const voiceName = azureVoiceLabel(voiceUsed).split(' — ')[0];
       const opened = openSettings('azure');
       const res = opened?.querySelector('#azure-test-result');
       if (res) {
-        res.textContent = 'Kết nối tốt — giọng Azure HD đã sẵn sàng.';
+        res.textContent = `Kết nối tốt — Mầm đang dùng giọng ${voiceName}.${
+          downgraded ? ' Khoá F0 dùng giọng Neural miễn phí; giọng HD cần mức trả phí.' : ''
+        }`;
         res.className = 'set-status ok';
       }
-      toast('Đã lưu khoá Azure.');
+      toast(`Đã lưu khoá Azure — đang dùng giọng ${voiceName}.`);
+      playTtsUrl(url, Number(S.settings.rate) || 0.95);
     } catch (e) {
       azResult.textContent = e?.userMessage || 'Chưa kết nối được tới Azure. Kiểm tra lại khoá hoặc vùng nhé.';
       azResult.className = 'set-status err';
@@ -3005,6 +3042,7 @@ function bindSettings(sheet, focus) {
   q('#btn-azure-clear')?.addEventListener('click', () => {
     S.settings.azureKey = '';
     S.settings.azureRegion = '';
+    if (isAzureVoice(S.settings.ttsVoice)) S.settings.ttsVoice = DEFAULT_TTS_VOICE;
     persist();
     openSettings('azure');
     toast('Đã xoá khoá Azure.');
@@ -3062,8 +3100,8 @@ function bindSettings(sheet, focus) {
     if (!isLocalVoice(cur)) {
       if (isAzureVoice(cur)) {
         freeStatus.textContent = hasAzure()
-          ? 'Giọng Azure HD dùng khoá + vùng đã lưu; hết lượt hoặc lỗi Mầm tự chuyển sang giọng miễn phí trong máy.'
-          : 'Giọng Azure HD cần khoá và vùng Azure — thêm ở mục “Giọng Azure HD” phía trên nhé.';
+          ? 'Giọng Azure dùng khoá + vùng đã lưu; hết lượt hoặc lỗi Mầm tự chuyển sang giọng miễn phí trong máy.'
+          : 'Giọng Azure cần khoá và vùng Azure — thêm ở mục “Giọng Azure” phía trên nhé.';
         return;
       }
       freeStatus.textContent = piperSupported()

@@ -19,8 +19,18 @@ export const AZURE_REGIONS = [
   'swedencentral',
 ];
 
-/** Giọng tiếng Anh dòng HD của Azure Speech (DragonHD và DragonHD Flash). */
+/** Giọng tiếng Anh của Azure Speech: Neural (có trong mức miễn phí F0), HD (DragonHD) và HD Flash. */
+export const AZURE_FREE_VOICE = 'en-US-AvaNeural';
 export const AZURE_VOICES = [
+  { id: 'en-US-AvaNeural', name: 'Ava', gender: 'nu', vi: 'ấm, tự nhiên', tier: 'Neural' },
+  { id: 'en-US-EmmaNeural', name: 'Emma', gender: 'nu', vi: 'trong, rõ chữ', tier: 'Neural' },
+  { id: 'en-US-AriaNeural', name: 'Aria', gender: 'nu', vi: 'diễn cảm, kể chuyện', tier: 'Neural' },
+  { id: 'en-US-JennyNeural', name: 'Jenny', gender: 'nu', vi: 'thân thiện', tier: 'Neural' },
+  { id: 'en-US-AndrewNeural', name: 'Andrew', gender: 'nam', vi: 'ấm, thân thiện', tier: 'Neural' },
+  { id: 'en-US-BrianNeural', name: 'Brian', gender: 'nam', vi: 'điềm tĩnh', tier: 'Neural' },
+  { id: 'en-US-GuyNeural', name: 'Guy', gender: 'nam', vi: 'chắc, rõ', tier: 'Neural' },
+  { id: 'en-GB-SoniaNeural', name: 'Sonia', gender: 'nu', vi: 'giọng Anh, thanh lịch', tier: 'Neural' },
+  { id: 'en-GB-RyanNeural', name: 'Ryan', gender: 'nam', vi: 'giọng Anh, ấm', tier: 'Neural' },
   { id: 'en-US-Ava:DragonHDLatestNeural', name: 'Ava', gender: 'nu', vi: 'ấm và tự nhiên', tier: 'HD' },
   { id: 'en-US-Emma:DragonHDLatestNeural', name: 'Emma', gender: 'nu', vi: 'trong, rõ chữ', tier: 'HD' },
   { id: 'en-US-Aria:DragonHDLatestNeural', name: 'Aria', gender: 'nu', vi: 'diễn cảm, kể chuyện', tier: 'HD' },

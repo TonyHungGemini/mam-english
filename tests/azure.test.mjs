@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import {
   AZURE_PREFIX,
   AZURE_DEFAULT_VOICE,
+  AZURE_FREE_VOICE,
   AZURE_VOICES,
   AZURE_OUTPUT_FORMAT,
   isAzureVoice,
@@ -29,15 +30,19 @@ function audioResponse(status = 200) {
   };
 }
 
-test('azure voice catalogue has unique HD voices with metadata', () => {
+test('azure voice catalogue has unique Neural and HD voices with metadata', () => {
   assert.ok(AZURE_VOICES.length >= 8);
   assert.equal(new Set(AZURE_VOICES.map((v) => v.id)).size, AZURE_VOICES.length);
   for (const v of AZURE_VOICES) {
-    assert.match(v.id, /^en-(US|GB)-[A-Za-z0-9]+:DragonHD(Flash)?LatestNeural$/);
+    assert.match(v.id, /^en-(US|GB)-[A-Za-z0-9]+(:DragonHD(?:Flash)?LatestNeural|Neural)$/);
     assert.ok(['nam', 'nu'].includes(v.gender));
     assert.ok(v.name && v.vi && v.tier);
+    assert.ok(['Neural', 'HD', 'Flash'].includes(v.tier));
   }
   assert.ok(AZURE_VOICES.some((v) => v.id === AZURE_DEFAULT_VOICE));
+  assert.ok(AZURE_VOICES.some((v) => v.id === AZURE_FREE_VOICE && v.tier === 'Neural'));
+  assert.ok(AZURE_VOICES.some((v) => v.tier === 'Neural'), 'a standard Neural voice works on the free F0 tier');
+  assert.ok(AZURE_VOICES.some((v) => v.tier === 'HD'));
   assert.equal(AZURE_OUTPUT_FORMAT, 'audio-24khz-96kbitrate-mono-mp3');
 });
 

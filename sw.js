@@ -1,4 +1,4 @@
-const CACHE = 'mam-v10';
+const CACHE = 'mam-v11';
 const KEEP = new Set([CACHE, 'mam-tts-v1', 'mam-piper-v1']);
 const VENDOR_DIR = new URL('./tts/piper/', self.location.href).pathname;
 const SHELL = [
