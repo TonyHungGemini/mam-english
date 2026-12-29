@@ -1,4 +1,5 @@
 import { STORIES } from './content.js';
+import { TALKS } from './talks.data.js';
 import { makeRevisitItem, shortHash } from './text.js';
 import { DEFAULT_TTS_VOICE } from './tts.js';
 
@@ -56,7 +57,7 @@ export function defaultState() {
       rate: 0.95,
       ttsVoice: DEFAULT_TTS_VOICE,
     },
-    progress: { doneDates: [], totalMinutes: 0, sessions: 0 },
+    progress: { doneDates: [], totalMinutes: 0, sessions: 0, talkDone: {} },
     seen: {},
     recentTitles: [],
     phrases: [],
@@ -84,6 +85,8 @@ function mergeState(base, saved) {
   out.settings = { ...base.settings, ...(saved.settings || {}) };
   out.progress = { ...base.progress, ...(saved.progress || {}) };
   out.progress.doneDates = Array.isArray(out.progress.doneDates) ? out.progress.doneDates : [];
+  const talkDone = out.progress.talkDone;
+  out.progress.talkDone = talkDone && typeof talkDone === 'object' && !Array.isArray(talkDone) ? talkDone : {};
   out.seen = saved.seen && typeof saved.seen === 'object' ? saved.seen : {};
   out.recentTitles = Array.isArray(saved.recentTitles) ? saved.recentTitles : [];
   out.phrases = Array.isArray(saved.phrases) ? saved.phrases : [];
@@ -170,6 +173,21 @@ export function addMinutes(state, minutes) {
   state.progress.totalMinutes = (state.progress.totalMinutes || 0) + m;
   state.progress.sessions = (state.progress.sessions || 0) + 1;
   return m;
+}
+
+/** Ghi nhận đã luyện xong một đoạn giao tiếp; trả về true nếu đây là lần đầu. */
+export function markTalkDone(state, id, today = todayStr()) {
+  const key = String(id || '').trim();
+  if (!key) return false;
+  if (!state.progress.talkDone || typeof state.progress.talkDone !== 'object') state.progress.talkDone = {};
+  const first = !state.progress.talkDone[key];
+  state.progress.talkDone[key] = today;
+  return first;
+}
+
+export function talkDoneCount(state) {
+  const done = state.progress?.talkDone || {};
+  return TALKS.filter((t) => done[t.id]).length;
 }
 
 export function computeStats(state, today) {

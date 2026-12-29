@@ -26,8 +26,11 @@ import {
   pickOfflineStory,
   pushChat,
   chatHistoryForAI,
+  markTalkDone,
+  talkDoneCount,
 } from '../js/store.js';
 import { STORIES, TOPICS } from '../js/content.js';
+import { TALKS } from '../js/talks.data.js';
 
 test('date helpers', () => {
   assert.equal(addDays('2026-12-29', 1), '2026-12-30');
@@ -47,8 +50,36 @@ test('defaultState has the expected shape', () => {
   assert.equal(st.settings.aiKey, '');
   assert.equal(st.settings.ttsVoice, 'Kore');
   assert.deepEqual(st.progress.doneDates, []);
+  assert.deepEqual(st.progress.talkDone, {});
   assert.deepEqual(st.phrases, []);
   assert.equal(st.session, null);
+});
+
+test('markTalkDone records first completion and refreshes the date on repeats', () => {
+  const st = defaultState();
+  const id = TALKS[0].id;
+  assert.equal(talkDoneCount(st), 0);
+  assert.equal(markTalkDone(st, id, '2026-12-29'), true);
+  assert.equal(st.progress.talkDone[id], '2026-12-29');
+  assert.equal(talkDoneCount(st), 1);
+  assert.equal(markTalkDone(st, id, '2026-12-30'), false);
+  assert.equal(st.progress.talkDone[id], '2026-12-30');
+  assert.equal(talkDoneCount(st), 1);
+  assert.equal(markTalkDone(st, '   '), false);
+  assert.equal(markTalkDone(st, 'khong-ton-tai', '2026-12-30'), true);
+  assert.equal(talkDoneCount(st), 1, 'unknown ids are not counted');
+});
+
+test('talkDone survives backup round-trip and malformed values are normalised', () => {
+  const st = defaultState();
+  markTalkDone(st, TALKS[1].id, '2026-12-29');
+  const back = importBackup(exportBackup(st));
+  assert.equal(back.progress.talkDone[TALKS[1].id], '2026-12-29');
+  assert.equal(talkDoneCount(back), 1);
+  const broken = importBackup(JSON.stringify({ profile: {}, phrases: [], progress: { talkDone: ['x'] } }));
+  assert.deepEqual(broken.progress.talkDone, {});
+  const noProgress = importBackup(JSON.stringify({ profile: {}, phrases: [], progress: {} }));
+  assert.deepEqual(noProgress.progress.talkDone, {});
 });
 
 test('computeStreaks handles today, yesterday and gaps', () => {

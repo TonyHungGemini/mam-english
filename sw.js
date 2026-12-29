@@ -1,4 +1,4 @@
-const CACHE = 'mam-v5';
+const CACHE = 'mam-v6';
 const KEEP = new Set([CACHE, 'mam-tts-v1']);
 const SHELL = [
   './',
@@ -7,6 +7,7 @@ const SHELL = [
   './app.js',
   './js/text.js',
   './js/content.js',
+  './js/talks.data.js',
   './js/store.js',
   './js/ai.js',
   './js/speech.js',

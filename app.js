@@ -9,6 +9,7 @@ import {
   shortHash,
 } from './js/text.js';
 import { LEVELS, TOPICS, TIPS, SCENES, levelInfo, topicLabel } from './js/content.js';
+import { TALKS, TALK_COUNT, TALK_TOPICS, getTalk } from './js/talks.data.js';
 import {
   STORAGE_KEY,
   todayStr,
@@ -23,6 +24,8 @@ import {
   computeStats,
   markDayDone,
   addMinutes,
+  markTalkDone,
+  talkDoneCount,
   addPhrase,
   findPhrase,
   removePhrase,
@@ -67,7 +70,7 @@ let glossSeq = 0;
 let installEvt = null;
 let glossCache = {};
 
-const uiState = { notebookQuery: '', notebookFilter: 'all' };
+const uiState = { notebookQuery: '', notebookFilter: 'all', talkTopic: 'all' };
 
 const GLOSS_KEY = 'mam_gloss_v1';
 
@@ -351,6 +354,7 @@ function show(screen) {
   $$('.screen').forEach((el) => el.classList.toggle('active', el.id === `screen-${screen}`));
   updateHeader();
   if (screen === 'home') renderHome();
+  else if (screen === 'talk') renderTalk();
   else if (screen === 'chat') renderChat();
   else if (screen === 'notebook') renderNotebook();
   else if (screen === 'garden') renderGarden();
@@ -597,9 +601,11 @@ function renderHome() {
   const hour = new Date().getHours();
   const greeting = hour < 11 ? 'Chào buổi sáng' : hour < 14 ? 'Chào buổi trưa' : hour < 18 ? 'Chào buổi chiều' : 'Chào buổi tối';
   const goal = S.profile.goalMin || 5;
-  const sess = S.session && !S.session.finished && S.session.date === today ? S.session : null;
+  const sess =
+    S.session && !S.session.finished && S.session.date === today && S.session.type !== 'talk' ? S.session : null;
   const tip = tipForDate(today);
   const recent = S.phrases.slice(0, 3);
+  const talkDone = talkDoneCount(S);
 
   let hero;
   if (st.doneToday) {
@@ -641,6 +647,13 @@ function renderHome() {
       <div class="stat-tile"><span class="stat-ic">${icon('book', 17)}</span><b>${st.phraseCount}</b><em>cụm từ</em></div>
       <div class="stat-tile"><span class="stat-ic">${icon('clock', 17)}</span><b>${st.minutes}</b><em>phút</em></div>
     </div>
+    <section class="card recent-card talk-entry">
+      <div class="card-head"><h3>Luyện giao tiếp</h3><button class="link-btn" data-go-talk="1">Mở</button></div>
+      <p class="talk-entry-sub">${talkDone}/${TALK_COUNT} đoạn đã luyện · ${TALK_TOPICS.length} chủ đề thông dụng: nghe cả đoạn hội thoại rồi nhại theo từng câu.</p>
+      <div class="phrase-chips">${TALK_TOPICS.slice(0, 4)
+        .map((t) => `<button class="chip-phrase" data-go-talk-topic="${esc(t.id)}">${esc(t.label)}</button>`)
+        .join('')}</div>
+    </section>
     ${
       recent.length
         ? `<section class="card recent-card">
@@ -660,6 +673,368 @@ function renderHome() {
   $('#btn-bonus', root)?.addEventListener('click', () => startSession({ bonus: true }));
   $('[data-go-chat]', root)?.addEventListener('click', () => show('chat'));
   $('[data-go-notebook]', root)?.addEventListener('click', () => show('notebook'));
+  $('[data-go-talk]', root)?.addEventListener('click', () => {
+    uiState.talkTopic = 'all';
+    show('talk');
+  });
+  $$('[data-go-talk-topic]', root).forEach((b) =>
+    b.addEventListener('click', () => {
+      uiState.talkTopic = b.dataset.goTalkTopic || 'all';
+      show('talk');
+    })
+  );
+}
+
+/* ------------------------------ Luyện giao tiếp ------------------------------ */
+
+let talkPlaySeq = 0;
+
+function talkLevelLabel(level) {
+  return level === 1 ? 'Dễ' : level === 2 ? 'Vừa' : 'Khó';
+}
+
+function activeTalkSession() {
+  const sess = S.session;
+  return sess && !sess.finished && sess.type === 'talk' && sess.date === todayStr() ? sess : null;
+}
+
+function renderTalk() {
+  const root = document.getElementById('screen-talk');
+  if (!root) return;
+  const done = S.progress.talkDone || {};
+  const active = activeTalkSession();
+  const filter = TALK_TOPICS.some((t) => t.id === uiState.talkTopic) ? uiState.talkTopic : 'all';
+  uiState.talkTopic = filter;
+  const list = TALKS.filter((t) => filter === 'all' || t.topic === filter);
+  const doneCount = talkDoneCount(S);
+  const pct = TALK_COUNT ? Math.round((doneCount / TALK_COUNT) * 100) : 0;
+
+  const chips = [{ id: 'all', label: 'Tất cả' }, ...TALK_TOPICS]
+    .map((t) => {
+      const count = t.id === 'all' ? TALK_COUNT : TALKS.filter((x) => x.topic === t.id).length;
+      return `<button class="chip ${filter === t.id ? 'on' : ''}" type="button" data-talk-topic="${esc(t.id)}">${esc(t.label)}<span class="n">${count}</span></button>`;
+    })
+    .join('');
+
+  const groups = TALK_TOPICS.filter((t) => list.some((x) => x.topic === t.id));
+  const cardsHtml = groups
+    .map((t) => {
+      const items = list.filter((x) => x.topic === t.id);
+      return `<div class="tl-topic-head"><h3>${esc(t.label)}</h3><span class="fine">${items.length} đoạn</span></div>
+        <div class="tl-list">${items
+          .map((talk) => {
+            const isDone = !!done[talk.id];
+            const isActive = !!active && active.talkId === talk.id;
+            const badge = isActive
+              ? `${icon('clock', 12)} Đang luyện`
+              : isDone
+              ? `${icon('check', 13)} Đã luyện`
+              : `${icon('chat', 12)} ${talk.lines.length} dòng`;
+            return `<button class="tl-card ${isDone ? 'done' : ''} ${isActive ? 'active' : ''}" type="button" data-talk="${esc(talk.id)}">
+              <div class="tl-top">
+                <span class="pill">${icon('volume', 12)} ${esc(talkLevelLabel(talk.level))}</span>
+                <span class="tl-badge">${badge}</span>
+              </div>
+              <div class="tl-title">${esc(talk.title)}</div>
+              <div class="tl-title-vi">${esc(talk.titleVi)}</div>
+              <div class="tl-intro">${esc(talk.intro)}</div>
+              <div class="tl-foot">
+                <span class="tl-meta">${icon('talk', 13)} ${talk.lines.length} dòng · ${esc(talk.cast.join(' & '))}</span>
+                <span class="tl-go">${icon('play', 13)} ${isActive ? 'Tiếp tục' : 'Luyện'}</span>
+              </div>
+            </button>`;
+          })
+          .join('')}</div>`;
+    })
+    .join('');
+
+  root.innerHTML = `
+    <div class="page-head">
+      <h2 class="page-title">Luyện giao tiếp</h2>
+      <p class="page-sub">${TALK_COUNT} đoạn hội thoại theo ${TALK_TOPICS.length} chủ đề thông dụng — nghe cả đoạn, rồi nhại theo từng câu như trẻ con bắt chước người lớn.</p>
+    </div>
+    <div class="card talk-overview">
+      <div class="top"><b>${doneCount}/${TALK_COUNT} đoạn đã luyện</b><span>${TALK_TOPICS.length} chủ đề</span></div>
+      <div class="bar"><i style="width:${pct}%"></i></div>
+      <div class="meta"><span>Nghe cả đoạn</span><span>Nghe chậm</span><span>Nhại theo từng dòng</span><span>Lưu câu hay</span></div>
+    </div>
+    <div class="chip-row talk-filter">${chips}</div>
+    ${cardsHtml}
+    <p class="hint-line">Đoạn nào luyện xong rồi, hôm nào rảnh mở lại nhại thêm lần nữa — gặp lại nhiều lần là tự khắc quen miệng.</p>
+  `;
+
+  root.querySelectorAll('[data-talk-topic]').forEach((b) => {
+    b.addEventListener('click', () => {
+      uiState.talkTopic = b.dataset.talkTopic || 'all';
+      renderTalk();
+    });
+  });
+  root.querySelectorAll('[data-talk]').forEach((b) => {
+    b.addEventListener('click', () => startTalkSession(b.dataset.talk));
+  });
+  const chipRow = root.querySelector('.talk-filter');
+  const onChip = root.querySelector('.talk-filter .chip.on');
+  if (chipRow && onChip) {
+    const r = onChip.getBoundingClientRect();
+    const rr = chipRow.getBoundingClientRect();
+    if (r.left < rr.left || r.right > rr.right) chipRow.scrollLeft += r.left - rr.left - 16;
+  }
+}
+
+function startTalkSession(id) {
+  const talk = getTalk(id);
+  if (!talk) return;
+  const today = todayStr();
+  const active = activeTalkSession();
+  if (active && active.talkId === id) {
+    show('session');
+    return;
+  }
+  S.session = {
+    date: today,
+    bonus: true,
+    type: 'talk',
+    talkId: talk.id,
+    title: talk.title,
+    startedAt: Date.now(),
+    tick: Date.now(),
+    elapsedMs: 0,
+    story: null,
+    steps: ['tread', 'tshadow'],
+    idx: 0,
+    quizPicks: {},
+    revisit: [],
+    revisitPicks: {},
+    revisitRevealed: {},
+    revisitGaps: {},
+    added: [],
+    lineSaved: false,
+    shadowIdx: 0,
+    ui: { blind: false },
+    finished: false,
+    minutes: 0,
+  };
+  persist();
+  show('session');
+}
+
+async function playTalk(sess, btn, { rateMul = 1, label = 'Nghe cả đoạn' } = {}) {
+  const talk = getTalk(sess.talkId);
+  const body = document.getElementById('screen-session');
+  if (!talk || !body) return;
+  const setBtn = (b, on, text) => {
+    if (!b) return;
+    b.classList.toggle('playing', on);
+    const sp = b.querySelector('span');
+    const shown = on ? text || 'Đang đọc…' : label;
+    if (sp) sp.textContent = shown;
+    else b.textContent = shown;
+  };
+  const clearLines = () => body.querySelectorAll('.tl-line.playing').forEach((el) => el.classList.remove('playing'));
+  if (btn && btn.classList.contains('playing')) {
+    talkPlaySeq++;
+    stopVoice();
+    setBtn(btn, false);
+    clearLines();
+    return;
+  }
+  const run = ++talkPlaySeq;
+  stopVoice();
+  setBtn(btn, true);
+  for (let i = 0; i < talk.lines.length; i++) {
+    if (run !== talkPlaySeq || !body.isConnected) break;
+    clearLines();
+    const row = body.querySelector(`.tl-line[data-line="${i}"]`);
+    if (row) {
+      row.classList.add('playing');
+      row.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    }
+    const ok = await speakText(talk.lines[i].en, {
+      rateMul,
+      onState: (st) => {
+        if (run === talkPlaySeq && btn?.classList.contains('playing')) {
+          setBtn(btn, true, st === 'preparing' ? 'Đang chuẩn bị giọng…' : 'Đang đọc…');
+        }
+      },
+    });
+    if (!ok || run !== talkPlaySeq) break;
+  }
+  if (run === talkPlaySeq) {
+    clearLines();
+    setBtn(btn, false);
+  }
+}
+
+function stepTalkRead(sess) {
+  const talk = getTalk(sess.talkId);
+  if (!talk) {
+    return `<p class="eyebrow">LUYỆN GIAO TIẾP</p><h2 class="step-title">Không tìm thấy đoạn này.</h2>
+      <div class="sess-foot"><button class="btn btn-primary" id="btn-talk-back">Về Giao tiếp</button></div>`;
+  }
+  const blind = !!sess.ui.blind;
+  const linesHtml = blind
+    ? `<button class="blind-cover" type="button" id="blind-cover">${icon('eyeOff', 30)}<span>Đang nghe không nhìn chữ<small>Chạm để hiện chữ</small></span></button>`
+    : `<div class="tl-lines">${talk.lines
+        .map(
+          (l, i) => `<button class="tl-line w${l.who}" type="button" data-line="${i}" data-say="${esc(l.en)}" aria-label="Nghe dòng ${i + 1}">
+            <span class="tl-who">${esc(talk.cast[l.who] || `Người ${l.who + 1}`)}</span>
+            <span class="tl-en">${esc(l.en)}</span>
+            <span class="tl-vi">${esc(l.vi)}</span>
+          </button>`
+        )
+        .join('')}</div>`;
+  return `
+    <p class="eyebrow">NGHE CẢ ĐOẠN · ${esc(talk.titleVi)}</p>
+    <h1 class="story-title">${esc(talk.title)}</h1>
+    <p class="talk-intro">${esc(talk.intro)} Nghe cả đoạn trước, rồi chạm từng dòng để nghe lại — hoặc bật “Ẩn chữ” để luyện tai.</p>
+    <div class="read-controls">
+      <button class="btn btn-soft btn-sm" id="btn-talk-all">${icon('volume', 18)} <span>Nghe cả đoạn</span></button>
+      <button class="btn btn-ghost btn-sm" id="btn-talk-slow">${icon('headphones', 18)} <span>Nghe chậm</span></button>
+      <button class="btn btn-ghost btn-sm" id="btn-talk-blind">${icon(blind ? 'eye' : 'eyeOff', 18)} <span>${blind ? 'Hiện chữ' : 'Ẩn chữ'}</span></button>
+    </div>
+    ${linesHtml}
+    <div class="sess-foot"><button class="btn btn-primary" id="btn-next">Nghe xong rồi — nhại theo ${icon('chevronRight', 18)}</button></div>`;
+}
+
+function bindTalkRead(sess) {
+  const root = document.getElementById('screen-session');
+  root.querySelector('#btn-talk-back')?.addEventListener('click', () => {
+    S.session = null;
+    persist();
+    show('talk');
+  });
+  const playBtn = root.querySelector('#btn-talk-all');
+  const slowBtn = root.querySelector('#btn-talk-slow');
+  playBtn?.addEventListener('click', () => playTalk(sess, playBtn, { rateMul: 1, label: 'Nghe cả đoạn' }));
+  slowBtn?.addEventListener('click', () => playTalk(sess, slowBtn, { rateMul: 0.78, label: 'Nghe chậm' }));
+  root.querySelector('#btn-talk-blind')?.addEventListener('click', () => {
+    sess.ui.blind = !sess.ui.blind;
+    if (sess.ui.blind) stopVoice();
+    persist();
+    renderSession();
+  });
+  root.querySelector('#blind-cover')?.addEventListener('click', () => {
+    sess.ui.blind = false;
+    persist();
+    renderSession();
+  });
+}
+
+function stepTalkShadow(sess) {
+  const talk = getTalk(sess.talkId);
+  if (!talk) return '';
+  const total = talk.lines.length;
+  const i = Math.max(0, Math.min(Number(sess.shadowIdx) || 0, total - 1));
+  const line = talk.lines[i];
+  const canMic = recognitionSupported();
+  const saved = S.lines.some((l) => l.en.trim().toLowerCase() === line.en.trim().toLowerCase());
+  const out = sess.ui.tsOut && sess.ui.tsOut.i === i ? sess.ui.tsOut.text : '';
+  const dots = talk.lines
+    .map((_, k) => `<span class="pd ${k < i ? 'done' : k === i ? 'now' : ''}"></span>`)
+    .join('');
+  return `
+    <p class="eyebrow">NHẠI THEO · ${esc(talk.titleVi)}</p>
+    <h2 class="step-title">Nghe rồi nhại theo từng câu</h2>
+    <p class="step-lede">Nghe câu mẫu, rồi nói to theo — như trẻ con bắt chước người lớn. Bấm micro để máy nghe thử, hoặc tự đánh dấu “Đã nhại xong”.</p>
+    <div class="tl-prog-head">
+      <span class="pill">${icon('mic', 13)} Nhại theo</span>
+      <span class="count">Dòng ${i + 1}/${total}</span>
+    </div>
+    <div class="tl-prog-dots" aria-hidden="true">${dots}</div>
+    <div class="card shadow-card">
+      <span class="tl-who w${line.who}">${esc(talk.cast[line.who] || `Người ${line.who + 1}`)}</span>
+      <p class="ts-en">${esc(line.en)}</p>
+      <p class="ts-vi">${esc(line.vi)}</p>
+      <div class="shadow-keys">
+        <button class="say-btn" type="button" id="btn-ts-play" aria-label="Nghe câu này">${icon('volume', 26)}</button>
+        <button class="say-btn" type="button" id="btn-ts-slow" aria-label="Nghe chậm">${icon('headphones', 24)}</button>
+        ${canMic ? `<button class="mic-btn" type="button" id="btn-ts-mic" aria-label="Nói theo và nghe thử">${icon('mic', 26)}</button>` : ''}
+      </div>
+      <p class="mic-result" id="ts-out">${esc(out)}</p>
+      ${!canMic ? `<p class="shadow-tip">Cứ nói to theo 2–3 lần rồi bấm “Đã nhại xong” bên dưới.</p>` : ''}
+    </div>
+    <div class="shadow-actions">
+      <button class="btn btn-ghost btn-sm ${saved ? 'saved' : ''}" type="button" id="btn-ts-save">${icon('book', 18)} <span>${saved ? 'Đã lưu câu hay' : 'Lưu câu hay'}</span></button>
+      <button class="btn btn-primary btn-sm" type="button" id="btn-ts-next">${i >= total - 1 ? 'Xong đoạn' : 'Đã nhại xong'} ${icon('chevronRight', 17)}</button>
+    </div>`;
+}
+
+function bindTalkShadow(sess) {
+  const root = document.getElementById('screen-session');
+  const talk = getTalk(sess.talkId);
+  if (!talk) return;
+  const total = talk.lines.length;
+  const i = Math.max(0, Math.min(Number(sess.shadowIdx) || 0, total - 1));
+  const line = talk.lines[i];
+
+  const playOne = async (btn, rateMul) => {
+    if (!btn) return;
+    if (btn.classList.contains('playing')) {
+      stopVoice();
+      btn.classList.remove('playing');
+      return;
+    }
+    btn.classList.add('playing');
+    await speakText(line.en, { rateMul });
+    btn.classList.remove('playing');
+  };
+  const playBtn = root.querySelector('#btn-ts-play');
+  const slowBtn = root.querySelector('#btn-ts-slow');
+  playBtn?.addEventListener('click', () => playOne(playBtn, 1));
+  slowBtn?.addEventListener('click', () => playOne(slowBtn, 0.75));
+
+  const saveBtn = root.querySelector('#btn-ts-save');
+  saveBtn?.addEventListener('click', () => {
+    const already = S.lines.some((l) => l.en.trim().toLowerCase() === line.en.trim().toLowerCase());
+    if (already) {
+      toast('Câu này đã có trong Sổ tay rồi.');
+      return;
+    }
+    addLine(S, line.en, talk.title, sess.date);
+    persist();
+    saveBtn.classList.add('saved');
+    const sp = saveBtn.querySelector('span');
+    if (sp) sp.textContent = 'Đã lưu câu hay';
+    toast('Đã cất vào Sổ tay.');
+  });
+
+  root.querySelector('#btn-ts-next')?.addEventListener('click', () => {
+    touchElapsed(sess);
+    stopVoice();
+    if (i >= total - 1) {
+      advanceSession();
+      return;
+    }
+    sess.shadowIdx = i + 1;
+    sess.ui.tsOut = null;
+    persist();
+    renderSession();
+    window.scrollTo(0, 0);
+  });
+
+  const micBtn = root.querySelector('#btn-ts-mic');
+  const out = root.querySelector('#ts-out');
+  micBtn?.addEventListener('click', async () => {
+    if (micBtn.classList.contains('rec')) return;
+    stopVoice();
+    micBtn.classList.add('rec');
+    if (out) out.textContent = 'Đang nghe… nói to câu trên nào.';
+    const res = await recognizeOnce({ timeoutMs: 9000 });
+    micBtn.classList.remove('rec');
+    let msg;
+    if (res.ok) {
+      const ratio = wordOverlap(res.transcript, line.en);
+      const pct = Math.round(ratio * 100);
+      if (ratio >= 0.72) msg = `Nghe tự nhiên lắm! Bạn bắt được ${pct}% câu mẫu.`;
+      else if (ratio >= 0.4) msg = `Khá lắm (${pct}%). Nghe lại rồi thử chậm hơn một chút nhé.`;
+      else msg = `Không sao — nghe lại câu mẫu rồi thử lần nữa nhé.${res.transcript ? ` (Mình nghe được: “${res.transcript}”)` : ''}`;
+    } else {
+      msg = recognizeErrorMessage(res.error);
+    }
+    sess.ui.tsOut = { i, text: msg };
+    persist();
+    if (out && out.isConnected) out.textContent = msg;
+  });
 }
 
 /* ------------------------------ Session creation ------------------------------ */
@@ -693,7 +1068,7 @@ function touchElapsed(sess) {
 async function startSession({ bonus = false } = {}) {
   if (sessionBusy) return;
   const today = todayStr();
-  if (!bonus && S.session && !S.session.finished && S.session.date === today) {
+  if (!bonus && S.session && !S.session.finished && S.session.date === today && S.session.type !== 'talk') {
     show('session');
     return;
   }
@@ -815,6 +1190,7 @@ function finishSession() {
   const minutes = Math.min(Math.max(1, Math.round((sess.elapsedMs || 0) / 60000)), 120);
   sess.minutes = minutes;
   if (!sess.bonus) markDayDone(S, sess.date);
+  if (sess.type === 'talk' && sess.talkId) markTalkDone(S, sess.talkId, sess.date);
   addMinutes(S, minutes);
   persist();
   renderSession();
@@ -841,6 +1217,8 @@ function renderSession() {
   else if (step === 'harvest') body = stepHarvest(sess);
   else if (step === 'revisit') body = stepRevisit(sess);
   else if (step === 'talk') body = stepTalk(sess);
+  else if (step === 'tread') body = stepTalkRead(sess);
+  else if (step === 'tshadow') body = stepTalkShadow(sess);
   else body = stepDone(sess);
 
   root.innerHTML = `<div class="sess">
@@ -862,7 +1240,7 @@ function bindSession(step, sess) {
     if (sess.finished) S.session = null;
     persist();
     stopVoice();
-    show('home');
+    show(sess.type === 'talk' ? 'talk' : 'home');
   });
   const next = root.querySelector('#btn-next');
   if (next) next.addEventListener('click', advanceSession);
@@ -873,6 +1251,8 @@ function bindSession(step, sess) {
   else if (step === 'harvest') bindHarvest(sess);
   else if (step === 'revisit') bindRevisit(sess);
   else if (step === 'talk') bindTalk(sess);
+  else if (step === 'tread') bindTalkRead(sess);
+  else if (step === 'tshadow') bindTalkShadow(sess);
   else if (step === 'done') bindDone(sess);
 }
 
@@ -1402,6 +1782,25 @@ function bindTalk(sess) {
 
 function stepDone(sess) {
   const st = computeStats(S, sess.date);
+  if (sess.type === 'talk') {
+    const talk = getTalk(sess.talkId);
+    const total = talk ? talk.lines.length : 0;
+    return `
+      <div class="done-wrap">
+        <div class="done-plant">${plantSvg(st.streak, { big: true })}</div>
+        <p class="eyebrow">LUYỆN GIAO TIẾP</p>
+        <h2 class="done-title">Xong đoạn “${esc(sess.title || talk?.title || '')}”!</h2>
+        <p class="done-sub">Bạn vừa nghe và nhại xong cả đoạn. Hôm nào rảnh mở lại nhại thêm lần nữa cho quen miệng nhé.</p>
+        <div class="done-stats">
+          <div><b>${total}</b><span>dòng đã nhại</span></div>
+          <div><b>${sess.minutes || 1}</b><span>phút</span></div>
+        </div>
+        <div class="done-actions">
+          <button class="btn btn-primary" id="btn-go-talk">Học đoạn khác</button>
+          <button class="btn btn-ghost" id="btn-go-home">Về trang chính</button>
+        </div>
+      </div>`;
+  }
   const newCount = (sess.added || []).length;
   const revisited = (sess.revisit || []).length;
   const isPractice = sess.type === 'practice';
@@ -1435,6 +1834,11 @@ function bindDone() {
     S.session = null;
     persist();
     show('home');
+  });
+  root.querySelector('#btn-go-talk')?.addEventListener('click', () => {
+    S.session = null;
+    persist();
+    show('talk');
   });
   root.querySelector('#btn-bonus')?.addEventListener('click', () => startSession({ bonus: true }));
 }
