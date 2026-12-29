@@ -39,7 +39,7 @@ export function mapHttpError(status, detail = '') {
   return { code: 'unknown', message: 'Gia sư chưa trả lời được. Thử lại nhé.' };
 }
 
-const RETRY_CODES = new Set(['server', 'quota', 'model']);
+const RETRY_CODES = new Set(['server', 'quota', 'model', 'timeout']);
 
 async function callModel({
   key,
@@ -108,25 +108,31 @@ async function callModel({
 }
 
 /**
- * Gọi Gemini với mô hình đã chọn; nếu mô hình đó quá tải, hết lượt hoặc đã bị gỡ
- * thì tự thử các mô hình kế tiếp trong AI_MODELS — mỗi mô hình có hạn mức riêng.
+ * Gọi Gemini với mô hình đã chọn; nếu mô hình đó quá tải, treo quá lâu, hết lượt
+ * hoặc đã bị gỡ thì tự thử các mô hình kế tiếp trong AI_MODELS — mỗi mô hình có
+ * hạn mức riêng. timeoutMs là tổng thời gian chờ của cả lần gọi.
  */
-export async function callGemini({ key, model, signal, ...rest }) {
+export async function callGemini({ key, model, signal, timeoutMs = 30000, ...rest }) {
   if (!String(key || '').trim()) {
     throw new AIError('nokey', 'Chưa có khoá AI. Thêm khoá Gemini miễn phí trong Cài đặt nhé.');
   }
   const want = String(model || DEFAULT_MODEL).trim() || DEFAULT_MODEL;
   const list = [...new Set([want, ...AI_MODELS])];
+  const deadline = Date.now() + timeoutMs;
   let last = null;
-  for (const mdl of list) {
+  for (let i = 0; i < list.length; i++) {
+    const remaining = deadline - Date.now();
+    if (remaining < 1000) break;
+    // Mô hình đầu chỉ được nửa thời gian để còn chỗ cho mô hình dự phòng.
+    const budget = i === list.length - 1 ? remaining : Math.min(remaining, Math.ceil(timeoutMs / 2));
     try {
-      return await callModel({ key, model: mdl, signal, ...rest });
+      return await callModel({ key, model: list[i], signal, timeoutMs: budget, ...rest });
     } catch (e) {
       if (!(e instanceof AIError) || !RETRY_CODES.has(e.code) || signal?.aborted) throw e;
       last = e;
     }
   }
-  throw last;
+  throw last || new AIError('timeout', 'Gia sư trả lời hơi lâu. Thử lại nhé.');
 }
 
 export function parseJsonLoose(text) {
@@ -244,7 +250,7 @@ export async function generateStory(opts) {
     json: true,
     temperature: 0.95,
     maxTokens: 2600,
-    timeoutMs: 45000,
+    timeoutMs: 60000,
     system: buildStorySystem(level),
     contents: [{ role: 'user', parts: [{ text: buildStoryPrompt({ level, topic, revisit, avoidTitles }) }] }],
   });
@@ -285,7 +291,7 @@ export async function explainWord({ key, model, word, sentence, level, signal, f
     json: true,
     temperature: 0.5,
     maxTokens: 1024,
-    timeoutMs: 25000,
+    timeoutMs: 30000,
     system: buildGlossSystem(level),
     contents: [
       {
@@ -325,7 +331,7 @@ export async function chatReply({ key, model, level, scene, history = [], messag
     fetchImpl,
     temperature: 0.9,
     maxTokens: 1024,
-    timeoutMs: 30000,
+    timeoutMs: 40000,
     system: buildChatSystem({ level, scene }),
     contents,
   });
@@ -339,7 +345,7 @@ export async function testKey({ key, model, fetchImpl }) {
     fetchImpl,
     temperature: 0,
     maxTokens: 64,
-    timeoutMs: 15000,
+    timeoutMs: 30000,
     contents: [{ role: 'user', parts: [{ text: 'Reply with the single word: OK' }] }],
   });
   return text.trim();

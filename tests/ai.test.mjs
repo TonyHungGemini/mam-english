@@ -236,6 +236,53 @@ test('callGemini reports server-busy after every model is overloaded', async () 
   assert.equal(calls, AI_MODELS.length);
 });
 
+test('callGemini tries the next model when the first one hangs', async () => {
+  const seen = [];
+  const fetchImpl = (url, init) => {
+    const mdl = url.match(/models\/([^:]+):/)[1];
+    seen.push(mdl);
+    if (mdl === 'gemini-flash-latest') {
+      return new Promise((_, reject) => {
+        init.signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')));
+      });
+    }
+    return Promise.resolve({ ok: true, status: 200, json: async () => ({ candidates: [{ content: { parts: [{ text: 'OK' }] } }] }) });
+  };
+  const t0 = Date.now();
+  const out = await callGemini({
+    key: 'k',
+    model: 'gemini-flash-latest',
+    timeoutMs: 2400,
+    contents: [{ role: 'user', parts: [{ text: 'Hi' }] }],
+    fetchImpl,
+  });
+  const took = Date.now() - t0;
+  assert.equal(out, 'OK');
+  assert.deepEqual(seen, ['gemini-flash-latest', 'gemini-flash-lite-latest']);
+  assert.ok(took >= 1000 && took < 2400, `first attempt should be cut at half the budget, took ${took}ms`);
+});
+
+test('callGemini stops after the total time budget runs out', async () => {
+  const seen = [];
+  const fetchImpl = (url, init) => {
+    seen.push(url.match(/models\/([^:]+):/)[1]);
+    return new Promise((_, reject) => {
+      init.signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')));
+    });
+  };
+  await assert.rejects(
+    callGemini({
+      key: 'k',
+      model: 'gemini-flash-latest',
+      timeoutMs: 2400,
+      contents: [{ role: 'user', parts: [{ text: 'Hi' }] }],
+      fetchImpl,
+    }),
+    (e) => e.code === 'timeout' && /hơi lâu/.test(e.userMessage)
+  );
+  assert.equal(seen.length, 2, 'only attempts that fit in the 2.4s budget are started');
+});
+
 test('callGemini maps errors to AIError', async () => {
   await assert.rejects(callGemini({ key: '', contents: [] }), (e) => e instanceof AIError && e.code === 'nokey');
 
