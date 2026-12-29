@@ -45,6 +45,7 @@ test('defaultState has the expected shape', () => {
   assert.equal(st.profile.level, 2);
   assert.ok(Array.isArray(st.profile.topics) && st.profile.topics.length > 0);
   assert.equal(st.settings.aiKey, '');
+  assert.equal(st.settings.ttsVoice, 'Kore');
   assert.deepEqual(st.progress.doneDates, []);
   assert.deepEqual(st.phrases, []);
   assert.equal(st.session, null);

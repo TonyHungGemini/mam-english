@@ -1,5 +1,6 @@
 import { STORIES } from './content.js';
 import { makeRevisitItem, shortHash } from './text.js';
+import { DEFAULT_TTS_VOICE } from './tts.js';
 
 export const STORAGE_KEY = 'mam_state_v1';
 export const INTERVALS = [1, 3, 7, 14, 30, 60];
@@ -53,6 +54,7 @@ export function defaultState() {
       aiModel: 'gemini-flash-latest',
       voiceURI: '',
       rate: 0.95,
+      ttsVoice: DEFAULT_TTS_VOICE,
     },
     progress: { doneDates: [], totalMinutes: 0, sessions: 0 },
     seen: {},

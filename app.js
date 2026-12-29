@@ -47,6 +47,14 @@ import {
   recognizeOnce,
   recognizeErrorMessage,
 } from './js/speech.js';
+import {
+  TTS_MODELS,
+  TTS_VOICES,
+  DEFAULT_TTS_VOICE,
+  voiceLabel,
+  ttsCacheKey,
+  geminiTts,
+} from './js/tts.js';
 import { icon } from './js/icons.js';
 
 let S = loadState();
@@ -99,6 +107,184 @@ function hasAI() {
   return !!(S.settings.aiKey && String(S.settings.aiKey).trim());
 }
 
+/* ------------------------------ Giọng đọc ------------------------------ */
+
+const TTS_CACHE_NAME = 'mam-tts-v1';
+const TTS_CACHE_MAX = 20;
+const TTS_MEM_MAX = 30;
+const ttsCache = new Map();
+let ttsEl = null;
+let ttsFinish = null;
+let ttsCtrl = null;
+let voiceSeq = 0;
+
+function stopTts() {
+  if (ttsCtrl) {
+    try {
+      ttsCtrl.abort('stop');
+    } catch {
+      /* ignore */
+    }
+    ttsCtrl = null;
+  }
+  if (ttsEl) {
+    const el = ttsEl;
+    ttsEl = null;
+    const finish = ttsFinish;
+    ttsFinish = null;
+    try {
+      el.pause();
+      el.src = '';
+    } catch {
+      /* ignore */
+    }
+    if (finish) finish(false);
+  }
+}
+
+function stopVoice() {
+  voiceSeq++;
+  stopTts();
+  stopSpeaking();
+}
+
+function memSetTts(ckey, url) {
+  ttsCache.set(ckey, url);
+  const keys = [...ttsCache.keys()];
+  while (keys.length > TTS_MEM_MAX) {
+    const old = keys.shift();
+    try {
+      URL.revokeObjectURL(ttsCache.get(old));
+    } catch {
+      /* ignore */
+    }
+    ttsCache.delete(old);
+  }
+}
+
+function cacheRequest(ckey) {
+  return new Request(`/__tts/${encodeURIComponent(ckey)}`);
+}
+
+function cacheStore() {
+  try {
+    return typeof caches === 'undefined' ? null : caches;
+  } catch {
+    return null;
+  }
+}
+
+/** Audio đã đọc được ghi nhớ lại để không tốn lượt miễn phí mỗi ngày. */
+async function cachedTtsUrl(ckey) {
+  const hit = ttsCache.get(ckey);
+  if (hit) return hit;
+  const store = cacheStore();
+  if (!store) return '';
+  try {
+    const c = await store.open(TTS_CACHE_NAME);
+    const res = await c.match(cacheRequest(ckey));
+    if (!res) return '';
+    const url = URL.createObjectURL(await res.blob());
+    memSetTts(ckey, url);
+    return url;
+  } catch {
+    return '';
+  }
+}
+
+async function saveTtsBlob(ckey, blob) {
+  const url = URL.createObjectURL(blob);
+  memSetTts(ckey, url);
+  const store = cacheStore();
+  if (!store) return url;
+  try {
+    const c = await store.open(TTS_CACHE_NAME);
+    await c.put(cacheRequest(ckey), new Response(blob, { headers: { 'Content-Type': 'audio/wav' } }));
+    const keys = await c.keys();
+    for (const k of keys.slice(0, Math.max(0, keys.length - TTS_CACHE_MAX))) await c.delete(k);
+  } catch {
+    /* hết dung lượng: vẫn dùng được trong phiên này */
+  }
+  return url;
+}
+
+function playTtsUrl(url, rate) {
+  return new Promise((resolve) => {
+    stopTts();
+    const a = new Audio(url);
+    let done = false;
+    const finish = (ok) => {
+      if (done) return;
+      done = true;
+      if (ttsFinish === finish) ttsFinish = null;
+      if (ttsEl === a) ttsEl = null;
+      resolve(ok);
+    };
+    ttsEl = a;
+    ttsFinish = finish;
+    a.playbackRate = Math.min(1.5, Math.max(0.5, Number(rate) || 0.95));
+    a.addEventListener('ended', () => finish(true));
+    a.addEventListener('error', () => finish(false));
+    a.play().catch(() => finish(false));
+  });
+}
+
+function offline() {
+  return typeof navigator !== 'undefined' && navigator.onLine === false;
+}
+
+function speakMachine(text, speed) {
+  return speak(text, { rate: speed, voiceURI: S.settings.voiceURI });
+}
+
+/**
+ * Đọc bằng giọng người thật (Gemini) khi có khoá AI và có mạng;
+ * tự rơi về giọng trong máy khi lỗi, hết lượt hoặc mất mạng.
+ * onState: 'preparing' khi đang xin giọng, 'playing' khi đang phát.
+ */
+async function speakText(text, { rateMul = 1, onState } = {}) {
+  stopVoice();
+  const seq = voiceSeq;
+  const content = String(text || '').trim();
+  if (!content) return false;
+  const speed = (Number(S.settings.rate) || 0.95) * rateMul;
+
+  if (!hasAI() || offline()) {
+    onState?.('playing');
+    return speakMachine(content, speed);
+  }
+
+  const voice = S.settings.ttsVoice || DEFAULT_TTS_VOICE;
+  const ckey = ttsCacheKey(content, voice);
+  let url = await cachedTtsUrl(ckey);
+  if (!url) {
+    onState?.('preparing');
+    const ctrl = new AbortController();
+    ttsCtrl = ctrl;
+    try {
+      const blob = await geminiTts({
+        key: S.settings.aiKey,
+        models: TTS_MODELS,
+        voice,
+        text: content,
+        signal: ctrl.signal,
+      });
+      if (seq !== voiceSeq) return false;
+      url = await saveTtsBlob(ckey, blob);
+    } catch (e) {
+      if (seq !== voiceSeq) return false;
+      if (e?.code !== 'aborted') toast(e?.userMessage || 'Chưa lấy được giọng đọc.');
+    } finally {
+      if (ttsCtrl === ctrl) ttsCtrl = null;
+    }
+  }
+  if (seq !== voiceSeq) return false;
+
+  onState?.('playing');
+  if (!url) return speakMachine(content, speed);
+  return playTtsUrl(url, speed);
+}
+
 function toast(msg, { ms = 2600 } = {}) {
   const root = document.getElementById('toast-root');
   if (!root) return;
@@ -123,7 +309,7 @@ function autoGrow(ta) {
 
 function closeSheet() {
   const w = document.querySelector('.sheet-wrap');
-  stopSpeaking();
+  stopVoice();
   if (w) {
     w.classList.remove('open');
     setTimeout(() => w.remove(), 200);
@@ -159,7 +345,7 @@ function updateHeader() {
 }
 
 function show(screen) {
-  if (screen !== 'session') stopSpeaking();
+  if (screen !== 'session') stopVoice();
   currentScreen = screen;
   $$('.screen').forEach((el) => el.classList.toggle('active', el.id === `screen-${screen}`));
   updateHeader();
@@ -609,7 +795,7 @@ function advanceSession() {
   const sess = S.session;
   if (!sess) return;
   touchElapsed(sess);
-  stopSpeaking();
+  stopVoice();
   if (sess.idx >= sess.steps.length - 1) {
     finishSession();
     return;
@@ -674,7 +860,7 @@ function bindSession(step, sess) {
     touchElapsed(sess);
     if (sess.finished) S.session = null;
     persist();
-    stopSpeaking();
+    stopVoice();
     show('home');
   });
   const next = root.querySelector('#btn-next');
@@ -772,23 +958,29 @@ function bindRead(sess) {
   const root = document.getElementById('screen-session');
   mountStoryBody(sess);
   const bodyText = splitParagraphs(sess.story.body).join('\n\n');
-  const rate = Number(S.settings.rate) || 0.95;
 
-  const setPlaying = (btn, on, label) => {
+  const setPlaying = (btn, on, label, text) => {
     if (!btn) return;
     btn.classList.toggle('playing', on);
+    const shown = on ? text || 'Đang đọc…' : label;
     const span = btn.querySelector('span');
-    if (span) span.textContent = on ? 'Đang đọc…' : label;
-    else btn.textContent = on ? 'Đang đọc…' : label;
+    if (span) span.textContent = shown;
+    else btn.textContent = shown;
   };
   const doPlay = async (btn, rateMul, label) => {
     if (btn.classList.contains('playing')) {
-      stopSpeaking();
+      stopVoice();
       setPlaying(btn, false, label);
       return;
     }
     setPlaying(btn, true, label);
-    await speak(bodyText, { rate: rate * rateMul, voiceURI: S.settings.voiceURI });
+    await speakText(bodyText, {
+      rateMul,
+      onState: (st) => {
+        if (!btn.classList.contains('playing')) return;
+        setPlaying(btn, true, label, st === 'preparing' ? 'Đang chuẩn bị giọng…' : 'Đang đọc…');
+      },
+    });
     setPlaying(btn, false, label);
   };
   const play = root.querySelector('#btn-play');
@@ -798,7 +990,7 @@ function bindRead(sess) {
   slow?.addEventListener('click', () => doPlay(slow, 0.78, 'Nghe chậm'));
   blind?.addEventListener('click', () => {
     sess.ui.blind = !sess.ui.blind;
-    if (sess.ui.blind) stopSpeaking();
+    if (sess.ui.blind) stopVoice();
     persist();
     renderSession();
   });
@@ -901,19 +1093,33 @@ function bindLine(sess) {
   const root = document.getElementById('screen-session');
   const line = sess.ui.line || pickBestLine(sess.story);
   sess.ui.line = line;
-  const rate = Number(S.settings.rate) || 0.95;
   const playBtn = root.querySelector('#btn-line-play');
   const slowBtn = root.querySelector('#btn-line-slow');
-  playBtn?.addEventListener('click', async () => {
-    playBtn.classList.add('playing');
-    await speak(line, { rate, voiceURI: S.settings.voiceURI });
-    playBtn.classList.remove('playing');
-  });
-  slowBtn?.addEventListener('click', async () => {
-    slowBtn.classList.add('playing');
-    await speak(line, { rate: rate * 0.75, voiceURI: S.settings.voiceURI });
-    slowBtn.classList.remove('playing');
-  });
+  const setLinePlaying = (btn, on, label, text) => {
+    btn.classList.toggle('playing', on);
+    const shown = on ? text || 'Đang đọc…' : label;
+    const sp = btn.querySelector('span');
+    if (sp) sp.textContent = shown;
+    else btn.textContent = shown;
+  };
+  const playLine = async (btn, rateMul, label) => {
+    if (btn.classList.contains('playing')) {
+      stopVoice();
+      setLinePlaying(btn, false, label);
+      return;
+    }
+    setLinePlaying(btn, true, label);
+    await speakText(line, {
+      rateMul,
+      onState: (st) => {
+        if (!btn.classList.contains('playing')) return;
+        setLinePlaying(btn, true, label, st === 'preparing' ? 'Đang chuẩn bị giọng…' : 'Đang đọc…');
+      },
+    });
+    setLinePlaying(btn, false, label);
+  };
+  playBtn?.addEventListener('click', () => playLine(playBtn, 1, 'Nghe'));
+  slowBtn?.addEventListener('click', () => playLine(slowBtn, 0.75, 'Nghe chậm'));
 
   const saveBtn = root.querySelector('#btn-line-save');
   saveBtn?.addEventListener('click', () => {
@@ -935,7 +1141,7 @@ function bindLine(sess) {
   const result = root.querySelector('#line-result');
   micBtn?.addEventListener('click', async () => {
     if (micBtn.classList.contains('rec')) return;
-    stopSpeaking();
+    stopVoice();
     micBtn.classList.add('rec');
     const sp = micBtn.querySelector('span');
     if (sp) sp.textContent = 'Đang nghe…';
@@ -1277,7 +1483,16 @@ function messageEl(m) {
     b.className = 'icon-btn sm';
     b.setAttribute('aria-label', 'Nghe');
     b.innerHTML = icon('volume', 16);
-    b.addEventListener('click', () => speak(m.text, { rate: Number(S.settings.rate) || 0.95, voiceURI: S.settings.voiceURI }));
+    b.addEventListener('click', async () => {
+      if (b.classList.contains('playing')) {
+        stopVoice();
+        b.classList.remove('playing');
+        return;
+      }
+      b.classList.add('playing');
+      await speakText(m.text);
+      b.classList.remove('playing');
+    });
     tools.appendChild(b);
     wrap.appendChild(tools);
   }
@@ -1419,7 +1634,7 @@ function bindComposer(root) {
   if (mic) {
     mic.addEventListener('click', async () => {
       if (chatBusy || mic.classList.contains('rec')) return;
-      stopSpeaking();
+      stopVoice();
       mic.classList.add('rec');
       const res = await recognizeOnce({ timeoutMs: 9000 });
       mic.classList.remove('rec');
@@ -1841,6 +2056,10 @@ function settingsHtml(focus) {
       (v) => `<option value="${esc(v.voiceURI)}" ${v.voiceURI === st.voiceURI ? 'selected' : ''}>${esc(v.name)} (${esc(v.lang)})</option>`
     ),
   ].join('');
+  const ttsVoice = st.ttsVoice || DEFAULT_TTS_VOICE;
+  const ttsVoiceOpts = TTS_VOICES.map(
+    (v) => `<option value="${esc(v.id)}" ${v.id === ttsVoice ? 'selected' : ''}>${esc(voiceLabel(v.id))}</option>`
+  ).join('');
   return `
   <div class="sheet-head"><h2>Cài đặt</h2><button class="icon-btn" data-close-sheet="1" type="button" aria-label="Đóng">${icon('x', 22)}</button></div>
   <section class="set-sec ${focus === 'ai' ? 'focus' : ''}" id="sec-ai">
@@ -1881,7 +2100,13 @@ function settingsHtml(focus) {
   </section>
   <section class="set-sec">
     <h3>${icon('volume', 17)} Giọng đọc</h3>
-    <label class="field"><span>Giọng tiếng Anh</span><select id="set-voice">${voiceOpts}</select></label>
+    ${
+      hasAI()
+        ? `<p class="set-note">Giọng người thật do Gemini đọc — có cảm xúc, tự nhiên như người thật đang kể chuyện. Mầm ghi nhớ những đoạn đã nghe nên mở lại không tốn lượt; khoá miễn phí cho chừng 10–20 lượt mỗi ngày, hết thì Mầm tự chuyển sang giọng trong máy.</p>
+    <label class="field"><span>Chất giọng</span><select id="set-tts-voice">${ttsVoiceOpts}</select></label>`
+        : `<p class="set-note">Dán khoá Gemini ở mục Gia sư AI phía trên để nghe giọng người thật — đọc như một người đang kể chuyện, không còn đều đều như người máy. Chưa có khoá thì Mầm dùng giọng trong máy.</p>`
+    }
+    <label class="field"><span>${hasAI() ? 'Giọng dự phòng trong máy' : 'Giọng tiếng Anh'}</span><select id="set-voice">${voiceOpts}</select></label>
     <label class="field"><span>Tốc độ: <b id="set-rate-val">${(Number(st.rate) || 0.95).toFixed(2)}×</b></span>
       <input id="set-rate" type="range" min="0.6" max="1.2" step="0.05" value="${Number(st.rate) || 0.95}">
     </label>
@@ -1900,7 +2125,7 @@ function settingsHtml(focus) {
   </section>
   <section class="set-sec about">
     <h3>${icon('sprout', 17)} Giới thiệu</h3>
-    <p class="set-note"><b>Mầm</b> · Tiếng Anh tự mọc mỗi ngày. Bản 1.0.<br>Học bằng nghe, đọc và gặp lại — không ngữ pháp, không học thuộc.</p>
+    <p class="set-note"><b>Mầm</b> · Tiếng Anh tự mọc mỗi ngày. Bản 1.1.<br>Học bằng nghe, đọc và gặp lại — không ngữ pháp, không học thuộc.</p>
   </section>`;
 }
 
@@ -1937,12 +2162,12 @@ function bindSettings(sheet, focus) {
       S.settings.aiKey = key;
       S.settings.aiModel = model;
       persist();
-      aiResult.textContent = `Kết nối tốt — gia sư đã sẵn sàng (${((performance.now() - t0) / 1000).toFixed(1)} giây).`;
-      aiResult.className = 'set-status ok';
-      const badge = sheet.querySelector('#sec-ai .badge');
-      if (badge) {
-        badge.textContent = 'Đang bật';
-        badge.classList.add('on');
+      const okMsg = `Kết nối tốt — gia sư đã sẵn sàng (${((performance.now() - t0) / 1000).toFixed(1)} giây).`;
+      openSettings(focus);
+      const res = document.getElementById('ai-test-result');
+      if (res) {
+        res.textContent = okMsg;
+        res.className = 'set-status ok';
       }
       toast('Đã lưu khoá AI.');
     } catch (e) {
@@ -1990,10 +2215,15 @@ function bindSettings(sheet, focus) {
   );
 
   const voiceSel = q('#set-voice');
+  const ttsVoiceSel = q('#set-tts-voice');
   const rate = q('#set-rate');
   const rateVal = q('#set-rate-val');
   voiceSel?.addEventListener('change', (e) => {
     S.settings.voiceURI = e.target.value;
+    persist();
+  });
+  ttsVoiceSel?.addEventListener('change', (e) => {
+    S.settings.ttsVoice = e.target.value;
     persist();
   });
   rate?.addEventListener('input', () => {
@@ -2003,11 +2233,28 @@ function bindSettings(sheet, focus) {
     S.settings.rate = Number(rate.value) || 0.95;
     persist();
   });
-  q('#btn-voice-test')?.addEventListener('click', () => {
-    speak('Hello! This is how I sound. Let us read a little story together — a quiet morning in the garden.', {
-      rate: Number(rate?.value) || Number(S.settings.rate) || 0.95,
-      voiceURI: voiceSel?.value || '',
-    });
+  const testBtn = q('#btn-voice-test');
+  const setTestLabel = (on, st) => {
+    if (!testBtn) return;
+    testBtn.classList.toggle('playing', on);
+    testBtn.innerHTML = `${icon('volume', 16)} ${on ? (st === 'preparing' ? 'Đang chuẩn bị giọng…' : 'Đang đọc…') : 'Nghe thử'}`;
+  };
+  testBtn?.addEventListener('click', async () => {
+    if (testBtn.classList.contains('playing')) {
+      stopVoice();
+      setTestLabel(false);
+      return;
+    }
+    setTestLabel(true);
+    await speakText(
+      'Hello! This is how I sound. Let us read a little story together — a quiet morning in the garden.',
+      {
+        onState: (st) => {
+          if (testBtn.classList.contains('playing')) setTestLabel(true, st);
+        },
+      }
+    );
+    setTestLabel(false);
   });
 
   q('#btn-export')?.addEventListener('click', () => {
@@ -2085,7 +2332,14 @@ function bindGlobal() {
     const say = e.target.closest('[data-say]');
     if (!say) return;
     const t = say.getAttribute('data-say');
-    if (t) speak(t, { rate: Number(S.settings.rate) || 0.95, voiceURI: S.settings.voiceURI });
+    if (!t) return;
+    if (say.classList.contains('playing')) {
+      stopVoice();
+      say.classList.remove('playing');
+      return;
+    }
+    say.classList.add('playing');
+    speakText(t).then(() => say.classList.remove('playing'));
   });
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') closeSheet();

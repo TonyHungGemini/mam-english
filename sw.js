@@ -1,4 +1,5 @@
-const CACHE = 'mam-v1';
+const CACHE = 'mam-v2';
+const KEEP = new Set([CACHE, 'mam-tts-v1']);
 const SHELL = [
   './',
   './index.html',
@@ -9,6 +10,7 @@ const SHELL = [
   './js/store.js',
   './js/ai.js',
   './js/speech.js',
+  './js/tts.js',
   './js/icons.js',
   './manifest.webmanifest',
   './icons/icon.svg',
@@ -26,7 +28,7 @@ self.addEventListener('install', (event) => {
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches.keys()
-      .then((keys) => Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k))))
+      .then((keys) => Promise.all(keys.filter((k) => !KEEP.has(k)).map((k) => caches.delete(k))))
       .then(() => self.clients.claim())
   );
 });
