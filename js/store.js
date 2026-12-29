@@ -1,0 +1,322 @@
+import { STORIES } from './content.js';
+import { makeRevisitItem, shortHash } from './text.js';
+
+export const STORAGE_KEY = 'mam_state_v1';
+export const INTERVALS = [1, 3, 7, 14, 30, 60];
+const MAX_DONE_DATES = 400;
+const MAX_CHATS = 80;
+
+function pad(n) {
+  return String(n).padStart(2, '0');
+}
+
+export function todayStr(d = new Date()) {
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+function parseDate(s) {
+  const [y, m, d] = String(s).split('-').map(Number);
+  return new Date(y, (m || 1) - 1, d || 1);
+}
+
+export function addDays(dateStr, n) {
+  const dt = parseDate(dateStr);
+  dt.setDate(dt.getDate() + n);
+  return todayStr(dt);
+}
+
+export function daysBetween(a, b) {
+  const ta = Date.UTC(parseDate(a).getFullYear(), parseDate(a).getMonth(), parseDate(a).getDate());
+  const tb = Date.UTC(parseDate(b).getFullYear(), parseDate(b).getMonth(), parseDate(b).getDate());
+  return Math.round((tb - ta) / 86400000);
+}
+
+export function dateLabelVi(dateStr) {
+  const dt = parseDate(dateStr);
+  const days = ['Chủ nhật', 'Thứ Hai', 'Thứ Ba', 'Thứ Tư', 'Thứ Năm', 'Thứ Sáu', 'Thứ Bảy'];
+  return `${days[dt.getDay()]}, ${dt.getDate()}/${dt.getMonth() + 1}`;
+}
+
+export function defaultState() {
+  return {
+    version: 1,
+    profile: {
+      name: '',
+      level: 2,
+      topics: ['daily', 'farm', 'family'],
+      goalMin: 5,
+      onboarded: false,
+      createdAt: '',
+    },
+    settings: {
+      aiKey: '',
+      aiModel: 'gemini-flash-latest',
+      voiceURI: '',
+      rate: 0.95,
+    },
+    progress: { doneDates: [], totalMinutes: 0, sessions: 0 },
+    seen: {},
+    recentTitles: [],
+    phrases: [],
+    lines: [],
+    chats: [],
+    chatScene: 'free',
+    session: null,
+    updatedAt: '',
+  };
+}
+
+function getStorage() {
+  try {
+    if (typeof localStorage !== 'undefined') return localStorage;
+  } catch {
+    /* ignore */
+  }
+  return null;
+}
+
+function mergeState(base, saved) {
+  const out = { ...base };
+  if (!saved || typeof saved !== 'object') return out;
+  out.profile = { ...base.profile, ...(saved.profile || {}) };
+  out.settings = { ...base.settings, ...(saved.settings || {}) };
+  out.progress = { ...base.progress, ...(saved.progress || {}) };
+  out.progress.doneDates = Array.isArray(out.progress.doneDates) ? out.progress.doneDates : [];
+  out.seen = saved.seen && typeof saved.seen === 'object' ? saved.seen : {};
+  out.recentTitles = Array.isArray(saved.recentTitles) ? saved.recentTitles : [];
+  out.phrases = Array.isArray(saved.phrases) ? saved.phrases : [];
+  out.lines = Array.isArray(saved.lines) ? saved.lines : [];
+  out.chats = Array.isArray(saved.chats) ? saved.chats : [];
+  out.chatScene = typeof saved.chatScene === 'string' ? saved.chatScene : 'free';
+  out.session = saved.session && typeof saved.session === 'object' ? saved.session : null;
+  out.updatedAt = saved.updatedAt || '';
+  return out;
+}
+
+export function loadState() {
+  const st = getStorage();
+  if (!st) return defaultState();
+  try {
+    const raw = st.getItem(STORAGE_KEY);
+    if (!raw) return defaultState();
+    return mergeState(defaultState(), JSON.parse(raw));
+  } catch {
+    return defaultState();
+  }
+}
+
+export function saveState(state) {
+  state.updatedAt = new Date().toISOString();
+  const st = getStorage();
+  if (!st) return;
+  try {
+    st.setItem(STORAGE_KEY, JSON.stringify(state));
+  } catch {
+    /* hết dung lượng: bỏ qua, app vẫn chạy trong phiên */
+  }
+}
+
+export function exportBackup(state) {
+  const copy = { ...state, settings: { ...state.settings, aiKey: '' } };
+  return JSON.stringify(copy, null, 2);
+}
+
+export function importBackup(text) {
+  let data;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    throw new Error('Tệp sao lưu không đọc được.');
+  }
+  if (!data || typeof data !== 'object' || !data.profile || !Array.isArray(data.phrases)) {
+    throw new Error('Tệp này không phải bản sao lưu của Mầm.');
+  }
+  return mergeState(defaultState(), data);
+}
+
+export function computeStreaks(doneDates, today) {
+  const set = new Set(doneDates || []);
+  let current = 0;
+  let cursor = set.has(today) ? today : addDays(today, -1);
+  while (set.has(cursor)) {
+    current++;
+    cursor = addDays(cursor, -1);
+  }
+  const sorted = [...set].sort();
+  let best = 0;
+  let run = 0;
+  let prev = '';
+  for (const d of sorted) {
+    run = prev && daysBetween(prev, d) === 1 ? run + 1 : 1;
+    if (run > best) best = run;
+    prev = d;
+  }
+  return { current, best };
+}
+
+export function markDayDone(state, today) {
+  const list = state.progress.doneDates;
+  if (list.includes(today)) return false;
+  list.push(today);
+  list.sort();
+  if (list.length > MAX_DONE_DATES) list.splice(0, list.length - MAX_DONE_DATES);
+  return true;
+}
+
+export function addMinutes(state, minutes) {
+  const m = Math.max(0, Math.round(minutes));
+  state.progress.totalMinutes = (state.progress.totalMinutes || 0) + m;
+  state.progress.sessions = (state.progress.sessions || 0) + 1;
+  return m;
+}
+
+export function computeStats(state, today) {
+  const { current, best } = computeStreaks(state.progress.doneDates, today);
+  const days = new Set(state.progress.doneDates).size;
+  return {
+    streak: current,
+    best,
+    days,
+    minutes: state.progress.totalMinutes || 0,
+    phraseCount: state.phrases.length,
+    lineCount: state.lines.length,
+    dueCount: duePhrases(state, today, 999).length,
+    doneToday: state.progress.doneDates.includes(today),
+  };
+}
+
+function makeId(prefix) {
+  return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+}
+
+export function findPhrase(state, en) {
+  const key = String(en || '').trim().toLowerCase();
+  return state.phrases.find((p) => p.en.trim().toLowerCase() === key) || null;
+}
+
+export function addPhrase(state, chunk, today = todayStr(), source = 'story') {
+  const en = String(chunk.en || '').trim();
+  const vi = String(chunk.vi || '').trim();
+  if (!en || !vi) return { phrase: null, isNew: false };
+  const existing = findPhrase(state, en);
+  if (existing) {
+    if (!existing.vi && vi) existing.vi = vi;
+    if (!existing.note && chunk.note) existing.note = chunk.note;
+    if (!existing.hint && chunk.hint) existing.hint = chunk.hint;
+    return { phrase: existing, isNew: false };
+  }
+  const phrase = {
+    id: makeId('p'),
+    en,
+    vi,
+    note: String(chunk.note || '').trim(),
+    hint: String(chunk.hint || '').trim(),
+    source,
+    addedAt: today,
+    met: 0,
+    intervalIdx: 0,
+    due: addDays(today, 1),
+  };
+  state.phrases.unshift(phrase);
+  return { phrase, isNew: true };
+}
+
+export function removePhrase(state, id) {
+  const i = state.phrases.findIndex((p) => p.id === id);
+  if (i >= 0) state.phrases.splice(i, 1);
+}
+
+export function duePhrases(state, today, limit = 50) {
+  return state.phrases
+    .filter((p) => p.due <= today)
+    .sort((a, b) => a.due.localeCompare(b.due) || String(a.addedAt).localeCompare(String(b.addedAt)))
+    .slice(0, limit);
+}
+
+export function reviewPhrase(state, id, remembered, today = todayStr()) {
+  const p = state.phrases.find((x) => x.id === id);
+  if (!p) return null;
+  p.met = (p.met || 0) + 1;
+  if (remembered) {
+    p.intervalIdx = Math.min((p.intervalIdx || 0) + 1, INTERVALS.length - 1);
+  } else {
+    p.intervalIdx = 0;
+  }
+  p.due = addDays(today, INTERVALS[p.intervalIdx]);
+  p.lastMet = today;
+  return p;
+}
+
+export function revisitGapDays(phrase) {
+  return INTERVALS[Math.min(phrase.intervalIdx || 0, INTERVALS.length - 1)];
+}
+
+export function buildRevisitItems(state, today = todayStr(), limit = 3, rand = Math.random) {
+  return duePhrases(state, today, limit).map((p) => makeRevisitItem(p, state.phrases, rand));
+}
+
+export function addLine(state, en, storyTitle = '', today = todayStr()) {
+  const text = String(en || '').trim();
+  if (!text) return { line: null, isNew: false };
+  const existing = state.lines.find((l) => l.en.trim().toLowerCase() === text.toLowerCase());
+  if (existing) return { line: existing, isNew: false };
+  const line = { id: makeId('l'), en: text, storyTitle, addedAt: today };
+  state.lines.unshift(line);
+  return { line, isNew: true };
+}
+
+export function removeLine(state, id) {
+  const i = state.lines.findIndex((l) => l.id === id);
+  if (i >= 0) state.lines.splice(i, 1);
+}
+
+export function recordStorySeen(state, story, today = todayStr()) {
+  const prev = state.seen[story.id] || { last: '', count: 0 };
+  state.seen[story.id] = { last: today, count: (prev.count || 0) + 1 };
+  if (story.source === 'ai' && story.title) {
+    state.recentTitles = [story.title, ...state.recentTitles.filter((t) => t !== story.title)].slice(0, 10);
+  }
+}
+
+/** Chọn truyện có sẵn phù hợp nhất: ưu tiên đúng cấp + chủ đề, rồi mới nới điều kiện. */
+export function pickOfflineStory(state, today = todayStr()) {
+  const lvl = Number(state.profile?.level) || 2;
+  const topics = state.profile?.topics?.length ? state.profile.topics : ['daily'];
+  const seen = state.seen || {};
+  const pools = [
+    STORIES.filter((s) => s.level === lvl && topics.includes(s.topic)),
+    STORIES.filter((s) => s.level === lvl),
+    STORIES.filter((s) => Math.abs(s.level - lvl) <= 1),
+    STORIES,
+  ];
+  for (const pool of pools) {
+    if (!pool.length) continue;
+    const fresh = pool.filter((s) => seen[s.id]?.last !== today);
+    const list = fresh.length ? fresh : pool;
+    const ranked = [...list].sort((a, b) => {
+      const la = seen[a.id]?.last || '';
+      const lb = seen[b.id]?.last || '';
+      if (la !== lb) return la < lb ? -1 : 1;
+      const ca = seen[a.id]?.count || 0;
+      const cb = seen[b.id]?.count || 0;
+      if (ca !== cb) return ca - cb;
+      return shortHash(a.id + today).localeCompare(shortHash(b.id + today));
+    });
+    return ranked[0];
+  }
+  return STORIES[0];
+}
+
+export function pushChat(state, msg) {
+  state.chats.push({ at: new Date().toISOString(), ...msg });
+  if (state.chats.length > MAX_CHATS) {
+    state.chats.splice(0, state.chats.length - MAX_CHATS);
+  }
+}
+
+export function chatHistoryForAI(chats, limit = 12) {
+  return chats
+    .filter((m) => (m.role === 'user' || m.role === 'ai') && !m.kind && String(m.text || '').trim())
+    .slice(-limit)
+    .map((m) => ({ role: m.role === 'ai' ? 'model' : 'user', text: m.text }));
+}
