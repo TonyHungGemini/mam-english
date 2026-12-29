@@ -73,6 +73,18 @@ import {
   fallbackAfterGemini,
 } from './js/piper-voices.js';
 import { piperSupported, piperSynth, piperStored } from './js/piper.js';
+import {
+  AZURE_PREFIX,
+  AZURE_VOICES,
+  AZURE_REGIONS,
+  AZURE_DEFAULT_VOICE,
+  isAzureVoice,
+  azureVoiceId,
+  azureVoiceLabel,
+  azureTts,
+  normalizeRegion,
+  regionValid,
+} from './js/azure.js';
 import { icon } from './js/icons.js';
 
 let S = loadState();
@@ -125,6 +137,10 @@ function hasAI() {
   return !!(S.settings.aiKey && String(S.settings.aiKey).trim());
 }
 
+function hasAzure() {
+  return !!(S.settings.azureKey && String(S.settings.azureKey).trim() && normalizeRegion(S.settings.azureRegion));
+}
+
 /* ------------------------------ Giọng đọc ------------------------------ */
 
 const TTS_CACHE_NAME = 'mam-tts-v1';
@@ -137,6 +153,8 @@ let ttsCtrl = null;
 let voiceSeq = 0;
 let geminiDownDay = '';
 let geminiDownNotedDay = '';
+let azureDownDay = '';
+let azureDownNotedDay = '';
 
 function stopTts() {
   if (ttsCtrl) {
@@ -219,7 +237,7 @@ async function saveTtsBlob(ckey, blob) {
   if (!store) return url;
   try {
     const c = await store.open(TTS_CACHE_NAME);
-    await c.put(cacheRequest(ckey), new Response(blob, { headers: { 'Content-Type': 'audio/wav' } }));
+    await c.put(cacheRequest(ckey), new Response(blob, { headers: { 'Content-Type': blob.type || 'audio/wav' } }));
     const keys = await c.keys();
     for (const k of keys.slice(0, Math.max(0, keys.length - TTS_CACHE_MAX))) await c.delete(k);
   } catch {
@@ -308,6 +326,7 @@ async function speakText(text, { rateMul = 1, onState } = {}) {
   const online = !offline();
   const day = todayStr();
   if (geminiDownDay !== day) geminiDownDay = '';
+  if (azureDownDay !== day) azureDownDay = '';
   const fallbackId = isLocalVoice(voice) ? localVoiceId(voice) : DEFAULT_LOCAL_VOICE;
   let stored = null;
   const localReady = async () => {
@@ -318,8 +337,10 @@ async function speakText(text, { rateMul = 1, onState } = {}) {
   const engine = speechEngine({
     voice,
     hasAI: hasAI(),
+    hasAzure: hasAzure(),
     online,
     geminiDown: geminiDownDay === day,
+    azureDown: azureDownDay === day,
     localSupported: local,
     localStored: await localReady(),
   });
@@ -336,6 +357,8 @@ async function speakText(text, { rateMul = 1, onState } = {}) {
     return speakMachine(content, speed);
   }
 
+  const isAz = engine === 'azure';
+  const cloudName = isAz ? 'Azure' : 'Gemini';
   const ckey = ttsCacheKey(content, voice);
   let url = await cachedTtsUrl(ckey);
   if (!url) {
@@ -343,26 +366,37 @@ async function speakText(text, { rateMul = 1, onState } = {}) {
     const ctrl = new AbortController();
     ttsCtrl = ctrl;
     try {
-      const blob = await geminiTts({
-        key: S.settings.aiKey,
-        models: TTS_MODELS,
-        voice,
-        text: content,
-        signal: ctrl.signal,
-      });
+      const blob = isAz
+        ? await azureTts({
+            key: S.settings.azureKey,
+            region: S.settings.azureRegion,
+            voice: azureVoiceId(voice),
+            text: content,
+            signal: ctrl.signal,
+          })
+        : await geminiTts({
+            key: S.settings.aiKey,
+            models: TTS_MODELS,
+            voice,
+            text: content,
+            signal: ctrl.signal,
+          });
       if (seq !== voiceSeq) return false;
       url = await saveTtsBlob(ckey, blob);
     } catch (e) {
       if (seq !== voiceSeq) return false;
       if (e?.code !== 'aborted') {
-        const hard = ['quota', 'model', 'invalid'].includes(e?.code);
-        if (hard) geminiDownDay = day;
+        const hard = ['quota', 'model', 'invalid', 'voice'].includes(e?.code);
+        if (hard) {
+          if (isAz) azureDownDay = day;
+          else geminiDownDay = day;
+        }
         if (ttsCtrl === ctrl) ttsCtrl = null;
         const fb = fallbackAfterGemini({ online, localSupported: local, localStored: await localReady() });
         if (fb === 'local') {
           if (!(await localReady())) {
             const ok = confirm(
-              'Giọng Gemini đang hết lượt. Tải giọng miễn phí (~60 MB, chỉ một lần) để Mầm đọc tiếp không giới hạn lượt nhé?'
+              `Giọng ${cloudName} đang hết lượt hoặc chưa dùng được. Tải giọng miễn phí (~60 MB, chỉ một lần) để Mầm đọc tiếp không giới hạn lượt nhé?`
             );
             if (!ok) {
               toast('Mầm dùng giọng máy cho đoạn này. Có thể chọn giọng miễn phí trong Cài đặt.');
@@ -370,12 +404,13 @@ async function speakText(text, { rateMul = 1, onState } = {}) {
               return speakMachine(content, speed);
             }
           }
-          if (geminiDownNotedDay !== day) {
-            geminiDownNotedDay = day;
+          if (isAz ? azureDownNotedDay !== day : geminiDownNotedDay !== day) {
+            if (isAz) azureDownNotedDay = day;
+            else geminiDownNotedDay = day;
             toast(
               hard
-                ? 'Hết lượt giọng Gemini hôm nay — Mầm chuyển sang giọng miễn phí trong máy.'
-                : 'Giọng Gemini chưa dùng được lúc này — Mầm chuyển sang giọng miễn phí trong máy.'
+                ? `Hết lượt giọng ${cloudName} hôm nay — Mầm chuyển sang giọng miễn phí trong máy.`
+                : `Giọng ${cloudName} chưa dùng được lúc này — Mầm chuyển sang giọng miễn phí trong máy.`
             );
           }
           const localUrl = await localSpeechUrl(content, fallbackId, { seq, onState });
@@ -2784,7 +2819,10 @@ function settingsHtml(focus) {
         .map((v) => `<option value="${esc(v.id)}" ${v.id === ttsVoice ? 'selected' : ''}>${esc(voiceLabel(v.id))}</option>`)
         .join('')}</optgroup>`
   ).join('');
-  const ttsVoiceOpts = localGroup + geminiGroups;
+  const azureGroup = `<optgroup label="Azure HD — giọng Microsoft${hasAzure() ? '' : ' (cần khoá)'}">${AZURE_VOICES.map(
+    (v) => `<option value="${esc(AZURE_PREFIX + v.id)}" ${AZURE_PREFIX + v.id === ttsVoice ? 'selected' : ''}>${esc(azureVoiceLabel(v.id))}</option>`
+  ).join('')}</optgroup>`;
+  const ttsVoiceOpts = localGroup + geminiGroups + azureGroup;
   return `
   <div class="sheet-head"><h2>Cài đặt</h2><button class="icon-btn" data-close-sheet="1" type="button" aria-label="Đóng">${icon('x', 22)}</button></div>
   <section class="set-sec ${focus === 'ai' ? 'focus' : ''}" id="sec-ai">
@@ -2808,6 +2846,27 @@ function settingsHtml(focus) {
     <p class="set-status" id="ai-test-result"></p>
     <p class="privacy">${icon('lock', 13)} Khoá chỉ nằm trên máy này, chỉ gửi tới Google khi gọi AI.</p>
   </section>
+  <section class="set-sec ${focus === 'azure' ? 'focus' : ''}" id="sec-azure">
+    <h3>${icon('headphones', 17)} Giọng Azure HD <span class="badge ${hasAzure() ? 'on' : ''}">${hasAzure() ? 'Đang bật' : 'Chưa bật'}</span></h3>
+    <p class="set-note">Azure Speech (Microsoft) có dòng giọng HD nghe tự nhiên như người thật. Cần khoá và vùng của một tài nguyên Speech trong Azure: bản miễn phí F0 có 0,5 triệu ký tự Neural mỗi tháng; giọng HD có thể tính phí riêng (khoảng 22 USD/1 triệu ký tự).</p>
+    <a class="howto-link" href="https://portal.azure.com/" target="_blank" rel="noopener">Tạo tài nguyên Speech trong Azure Portal →</a>
+    <label class="field"><span>Khoá Azure</span>
+      <div class="key-row">
+        <input id="set-azure-key" type="password" placeholder="Khoá Speech…" autocomplete="off" spellcheck="false" value="${esc(st.azureKey || '')}">
+        <button class="icon-btn" id="btn-toggle-azure-key" type="button" aria-label="Hiện hoặc ẩn khoá">${icon('eye', 19)}</button>
+      </div>
+    </label>
+    <label class="field"><span>Vùng (region)</span>
+      <input id="set-azure-region" type="text" list="azure-region-list" placeholder="eastus" autocomplete="off" spellcheck="false" value="${esc(st.azureRegion || '')}">
+      <datalist id="azure-region-list">${AZURE_REGIONS.map((r) => `<option value="${esc(r)}"></option>`).join('')}</datalist>
+    </label>
+    <div class="set-row">
+      <button class="btn btn-soft btn-sm" id="btn-azure-save" type="button">${icon('check', 16)} Lưu &amp; kiểm tra</button>
+      ${st.azureKey || st.azureRegion ? `<button class="btn btn-ghost btn-sm" id="btn-azure-clear" type="button">Xoá khoá</button>` : ''}
+    </div>
+    <p class="set-status" id="azure-test-result"></p>
+    <p class="privacy">${icon('lock', 13)} Khoá chỉ nằm trên máy này, chỉ gửi tới Microsoft khi chọn giọng Azure.</p>
+  </section>
   <section class="set-sec">
     <h3>Học tập</h3>
     <label class="field"><span>Tên gọi</span><input id="set-name" type="text" maxlength="24" value="${esc(p.name)}" placeholder="Không bắt buộc"></label>
@@ -2825,7 +2884,7 @@ function settingsHtml(focus) {
   </section>
   <section class="set-sec">
     <h3>${icon('volume', 17)} Giọng đọc</h3>
-    <p class="set-note">Giọng <b>miễn phí</b> (mã nguồn mở Piper) đọc ngay trong máy: không giới hạn lượt, không cần khoá, chỉ tải giọng (~60 MB) một lần khi nghe lần đầu. Giọng <b>Gemini</b> tự nhiên hơn nhưng khoá miễn phí chỉ có chừng 10–20 lượt mỗi ngày — hết lượt Mầm tự chuyển sang giọng miễn phí trong máy.</p>
+    <p class="set-note">Giọng <b>miễn phí</b> (mã nguồn mở Piper) đọc ngay trong máy: không giới hạn lượt, không cần khoá, chỉ tải giọng (~60 MB) một lần khi nghe lần đầu. Giọng <b>Gemini</b> tự nhiên hơn nhưng khoá miễn phí chỉ có chừng 10–20 lượt mỗi ngày — hết lượt Mầm tự chuyển sang giọng miễn phí trong máy. Giọng <b>Azure HD</b> (Microsoft) cần khoá + vùng Azure, hết lượt hoặc lỗi cũng tự chuyển sang giọng miễn phí trong máy.</p>
     <label class="field"><span>Chất giọng</span><select id="set-tts-voice">${ttsVoiceOpts}</select></label>
     <p class="set-status" id="tts-free-status"></p>
     <label class="field"><span>${hasAI() ? 'Giọng máy dự phòng' : 'Giọng tiếng Anh trong máy'}</span><select id="set-voice">${voiceOpts}</select></label>
@@ -2847,7 +2906,7 @@ function settingsHtml(focus) {
   </section>
   <section class="set-sec about">
     <h3>${icon('sprout', 17)} Giới thiệu</h3>
-    <p class="set-note"><b>Mầm</b> · Tiếng Anh tự mọc mỗi ngày. Bản 1.3.<br>Học bằng nghe, đọc và gặp lại — không ngữ pháp, không học thuộc.</p>
+    <p class="set-note"><b>Mầm</b> · Tiếng Anh tự mọc mỗi ngày. Bản 1.4.<br>Học bằng nghe, đọc và gặp lại — không ngữ pháp, không học thuộc.</p>
   </section>`;
 }
 
@@ -2856,6 +2915,7 @@ function openSettings(focus = '') {
     className: 'sheet-settings',
     onMount: (sheet) => bindSettings(sheet, focus),
   });
+  return document.querySelector('#overlay-root .sheet-wrap:last-child .sheet');
 }
 
 function bindSettings(sheet, focus) {
@@ -2885,8 +2945,8 @@ function bindSettings(sheet, focus) {
       S.settings.aiModel = model;
       persist();
       const okMsg = `Kết nối tốt — gia sư đã sẵn sàng (${((performance.now() - t0) / 1000).toFixed(1)} giây).`;
-      openSettings(focus);
-      const res = document.getElementById('ai-test-result');
+      const opened = openSettings(focus);
+      const res = opened?.querySelector('#ai-test-result');
       if (res) {
         res.textContent = okMsg;
         res.className = 'set-status ok';
@@ -2902,6 +2962,52 @@ function bindSettings(sheet, focus) {
     persist();
     openSettings('ai');
     toast('Đã xoá khoá AI.');
+  });
+
+  const azKeyInput = q('#set-azure-key');
+  const azRegionInput = q('#set-azure-region');
+  const azResult = q('#azure-test-result');
+  q('#btn-toggle-azure-key')?.addEventListener('click', () => {
+    if (azKeyInput) azKeyInput.type = azKeyInput.type === 'password' ? 'text' : 'password';
+  });
+  q('#btn-azure-save')?.addEventListener('click', async () => {
+    const key = azKeyInput?.value.trim() || '';
+    const region = normalizeRegion(azRegionInput?.value);
+    if (!key) {
+      azResult.textContent = 'Bạn chưa dán khoá Azure.';
+      azResult.className = 'set-status err';
+      return;
+    }
+    if (!regionValid(region)) {
+      azResult.textContent = 'Vùng chưa đúng — ví dụ: eastus hoặc southeastasia.';
+      azResult.className = 'set-status err';
+      return;
+    }
+    azResult.textContent = 'Đang kiểm tra kết nối…';
+    azResult.className = 'set-status';
+    try {
+      await azureTts({ key, region, voice: AZURE_DEFAULT_VOICE, text: 'Hello! This is how I sound.' });
+      S.settings.azureKey = key;
+      S.settings.azureRegion = region;
+      persist();
+      const opened = openSettings('azure');
+      const res = opened?.querySelector('#azure-test-result');
+      if (res) {
+        res.textContent = 'Kết nối tốt — giọng Azure HD đã sẵn sàng.';
+        res.className = 'set-status ok';
+      }
+      toast('Đã lưu khoá Azure.');
+    } catch (e) {
+      azResult.textContent = e?.userMessage || 'Chưa kết nối được tới Azure. Kiểm tra lại khoá hoặc vùng nhé.';
+      azResult.className = 'set-status err';
+    }
+  });
+  q('#btn-azure-clear')?.addEventListener('click', () => {
+    S.settings.azureKey = '';
+    S.settings.azureRegion = '';
+    persist();
+    openSettings('azure');
+    toast('Đã xoá khoá Azure.');
   });
 
   q('#set-name')?.addEventListener('change', (e) => {
@@ -2954,6 +3060,12 @@ function bindSettings(sheet, focus) {
     if (!freeStatus) return;
     const cur = S.settings.ttsVoice || DEFAULT_TTS_VOICE;
     if (!isLocalVoice(cur)) {
+      if (isAzureVoice(cur)) {
+        freeStatus.textContent = hasAzure()
+          ? 'Giọng Azure HD dùng khoá + vùng đã lưu; hết lượt hoặc lỗi Mầm tự chuyển sang giọng miễn phí trong máy.'
+          : 'Giọng Azure HD cần khoá và vùng Azure — thêm ở mục “Giọng Azure HD” phía trên nhé.';
+        return;
+      }
       freeStatus.textContent = piperSupported()
         ? 'Hết lượt Gemini, Mầm tự dùng giọng miễn phí đã tải trong máy (chưa tải thì hỏi trước khi tải).'
         : '';
@@ -3065,6 +3177,9 @@ function bindSettings(sheet, focus) {
   });
   if (focus === 'ai') {
     setTimeout(() => q('#sec-ai')?.scrollIntoView({ block: 'start', behavior: 'smooth' }), 80);
+  }
+  if (focus === 'azure') {
+    setTimeout(() => q('#sec-azure')?.scrollIntoView({ block: 'start', behavior: 'smooth' }), 80);
   }
 }
 

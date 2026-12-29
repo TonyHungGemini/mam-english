@@ -54,6 +54,8 @@ export function defaultState() {
     settings: {
       aiKey: '',
       aiModel: 'gemini-flash-latest',
+      azureKey: '',
+      azureRegion: '',
       voiceURI: '',
       rate: 0.95,
       ttsVoice: DEFAULT_TTS_VOICE,
@@ -125,7 +127,7 @@ export function saveState(state) {
 }
 
 export function exportBackup(state) {
-  const copy = { ...state, settings: { ...state.settings, aiKey: '' } };
+  const copy = { ...state, settings: { ...state.settings, aiKey: '', azureKey: '' } };
   return JSON.stringify(copy, null, 2);
 }
 

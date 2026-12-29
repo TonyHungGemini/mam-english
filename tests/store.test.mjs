@@ -260,10 +260,15 @@ test('backup export/import round-trips and validates', () => {
   st.profile.name = 'Tony';
   addPhrase(st, { en: 'no way', vi: 'không đời nào' }, '2026-12-29');
   st.settings.aiKey = 'AIzaSecretKey';
+  st.settings.azureKey = 'azure-secret-key';
+  st.settings.azureRegion = 'eastus';
   const text = exportBackup(st);
   assert.ok(!text.includes('AIzaSecretKey'), 'backup must not contain the AI key');
+  assert.ok(!text.includes('azure-secret-key'), 'backup must not contain the Azure key');
   const back = importBackup(text);
   assert.equal(back.settings.aiKey, '');
+  assert.equal(back.settings.azureKey, '');
+  assert.equal(back.settings.azureRegion, 'eastus');
   assert.equal(back.profile.name, 'Tony');
   assert.equal(back.phrases.length, 1);
   assert.equal(back.phrases[0].en, 'no way');
