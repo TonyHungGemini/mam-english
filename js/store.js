@@ -59,6 +59,7 @@ export function defaultState() {
       voiceURI: '',
       rate: 0.95,
       ttsVoice: DEFAULT_TTS_VOICE,
+      reminderTime: '20:00',
     },
     progress: { doneDates: [], totalMinutes: 0, sessions: 0, talkDone: {} },
     seen: {},
@@ -193,6 +194,43 @@ export function markTalkDone(state, id, today = todayStr()) {
 export function talkDoneCount(state) {
   const done = state.progress?.talkDone || {};
   return TALKS.filter((t) => done[t.id]).length;
+}
+
+export const WEEKDAY_SHORT = ['T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'CN'];
+
+/** Ngày Thứ Hai đầu tuần chứa `dateStr`. */
+export function startOfWeek(dateStr) {
+  const dt = parseDate(dateStr);
+  return addDays(dateStr, -((dt.getDay() + 6) % 7));
+}
+
+/** Tổng kết tuần từ Thứ Hai đến hôm nay: ngày học, cụm từ mới/gặp lại, đoạn giao tiếp, truyện đọc. */
+export function computeWeekSummary(state, today = todayStr()) {
+  const start = startOfWeek(today);
+  const end = addDays(start, 6);
+  const done = new Set(state.progress?.doneDates || []);
+  const inWeek = (d) => typeof d === 'string' && d >= start && d <= today;
+  const days = [];
+  for (let i = 0; i < 7; i++) {
+    const date = addDays(start, i);
+    days.push({ date, label: WEEKDAY_SHORT[i], done: done.has(date), today: date === today, future: date > today });
+  }
+  const phrases = Array.isArray(state.phrases) ? state.phrases : [];
+  const talkDone = state.progress?.talkDone && typeof state.progress.talkDone === 'object' ? state.progress.talkDone : {};
+  const stories = Array.isArray(state.stories) ? state.stories : [];
+  return {
+    start,
+    end,
+    today,
+    days,
+    daysDone: days.filter((d) => !d.future && d.done).length,
+    daysElapsed: days.filter((d) => !d.future).length,
+    newPhrases: phrases.filter((p) => inWeek(p.addedAt)).length,
+    reviewed: phrases.filter((p) => inWeek(p.lastMet)).length,
+    talks: Object.values(talkDone).filter(inWeek).length,
+    stories: stories.filter((e) => inWeek(e?.lastReadAt || e?.readAt)).length,
+    streak: computeStreaks(state.progress?.doneDates, today).current,
+  };
 }
 
 export function computeStats(state, today) {

@@ -22,6 +22,7 @@ import {
   exportBackup,
   importBackup,
   computeStats,
+  computeWeekSummary,
   markDayDone,
   addMinutes,
   markTalkDone,
@@ -88,6 +89,12 @@ import {
   regionValid,
 } from './js/azure.js';
 import { icon } from './js/icons.js';
+import {
+  REMINDER_DEFAULT_TIME,
+  REMINDER_FILE,
+  normalizeReminderTime,
+  buildReminderIcs,
+} from './js/reminder.js';
 
 let S = loadState();
 let currentScreen = 'home';
@@ -2777,6 +2784,22 @@ function renderGarden() {
       : st.streak < 7
       ? 'Cây đang mọc rễ — giữ nhịp mỗi ngày nhé.'
       : 'Cây đã ra lá rồi — đẹp lắm!';
+  const ws = computeWeekSummary(S, today);
+  const md = (s) => `${Number(s.slice(8, 10))}/${Number(s.slice(5, 7))}`;
+  const weekDots = ws.days
+    .map(
+      (d) =>
+        `<div class="day-col ${d.done ? 'on' : ''} ${d.today ? 'today' : ''} ${d.future ? 'future' : ''}"><span class="day-dot"></span><em>${d.label}</em></div>`
+    )
+    .join('');
+  const weekNote =
+    ws.daysDone === 0
+      ? 'Tuần này chưa có ngày nào — hôm nay ghé 5 phút nhé.'
+      : ws.daysDone === ws.daysElapsed && ws.daysElapsed < 7
+      ? 'Ngày nào từ đầu tuần cũng có mặt — giỏi lắm!'
+      : ws.daysDone >= 5
+      ? 'Một tuần rất đều tay — cây đang lớn nhanh.'
+      : 'Mỗi ngày một chút là đủ — cây vẫn lớn đều.';
   root.innerHTML = `
     <div class="page-head">
       <p class="eyebrow">KHU VƯỜN CỦA BẠN</p>
@@ -2791,6 +2814,19 @@ function renderGarden() {
       <div class="stat-card"><b>${st.phraseCount}</b><span>cụm từ đã gặp</span></div>
       <div class="stat-card"><b>${st.lineCount}</b><span>câu hay đã giữ</span></div>
       <div class="stat-card"><b>${st.minutes}</b><span>phút lắng nghe</span></div>
+    </div>
+    <div class="card week-card">
+      <div class="card-head"><h3>Tổng kết tuần</h3><span class="muted">T2 ${md(ws.start)} – CN ${md(ws.end)}</span></div>
+      <div class="days-row week-days">${weekDots}</div>
+      <div class="week-grid">
+        <div class="week-cell"><b>${ws.daysDone}/${ws.daysElapsed}</b><span>ngày đã học</span></div>
+        <div class="week-cell"><b>${ws.newPhrases}</b><span>cụm từ mới</span></div>
+        <div class="week-cell"><b>${ws.reviewed}</b><span>lượt gặp lại</span></div>
+        <div class="week-cell"><b>${ws.talks}</b><span>đoạn giao tiếp</span></div>
+        <div class="week-cell"><b>${ws.stories}</b><span>truyện đã đọc</span></div>
+        <div class="week-cell"><b>${ws.streak}</b><span>ngày liền</span></div>
+      </div>
+      <p class="week-note">${esc(weekNote)}</p>
     </div>
     <div class="card days-card">
       <div class="card-head"><h3>Hai tuần gần đây</h3>${st.best ? `<span class="muted">Dài nhất: ${st.best} ngày</span>` : ''}</div>
@@ -2826,6 +2862,7 @@ function settingsHtml(focus) {
   ).join('')}</optgroup>`;
   const ttsVoiceOpts = localGroup + geminiGroups + azureGroup;
   const curAzVoice = isAzureVoice(ttsVoice) && azureVoice(azureVoiceId(ttsVoice)) ? azureVoiceId(ttsVoice) : AZURE_DEFAULT_VOICE;
+  const reminderTime = normalizeReminderTime(st.reminderTime || REMINDER_DEFAULT_TIME);
   return `
   <div class="sheet-head"><h2>Cài đặt</h2><button class="icon-btn" data-close-sheet="1" type="button" aria-label="Đóng">${icon('x', 22)}</button></div>
   <section class="set-sec ${focus === 'ai' ? 'focus' : ''}" id="sec-ai">
@@ -2890,6 +2927,18 @@ function settingsHtml(focus) {
       <select id="set-goal">${[5, 10, 15].map((g) => `<option value="${g}" ${g === p.goalMin ? 'selected' : ''}>${g} phút</option>`).join('')}</select>
     </label>
   </section>
+  <section class="set-sec" id="sec-reminder">
+    <h3>${icon('calendar', 17)} Nhắc học hằng ngày</h3>
+    <p class="set-note">Mầm chưa gửi được thông báo khi app đóng, nên cách chắc chắn nhất là thêm nhắc vào lịch điện thoại: bấm nút dưới, mở tệp lịch vừa tải rồi chọn thêm vào Lịch. Lịch sẽ nhắc học mỗi ngày vào giờ bạn chọn và nhắc <b>Tổng kết tuần</b> vào Chủ nhật.</p>
+    <label class="field"><span>Giờ nhắc</span>
+      <input id="set-reminder-time" type="time" value="${esc(reminderTime)}">
+    </label>
+    <div class="set-row">
+      <button class="btn btn-soft btn-sm" id="btn-reminder-ics" type="button">${icon('calendar', 16)} Thêm vào lịch điện thoại</button>
+    </div>
+    <p class="set-status" id="reminder-status"></p>
+    <p class="privacy">${icon('lock', 13)} Tệp lịch chỉ tạo trong máy bạn, không gửi đi đâu. Đổi giờ thì tải lại tệp và xoá sự kiện cũ trong lịch điện thoại nhé.</p>
+  </section>
   <section class="set-sec">
     <h3>${icon('volume', 17)} Giọng đọc</h3>
     <p class="set-note">Giọng <b>miễn phí</b> (mã nguồn mở Piper) đọc ngay trong máy: không giới hạn lượt, không cần khoá, chỉ tải giọng (~60 MB) một lần khi nghe lần đầu. Giọng <b>Gemini</b> tự nhiên hơn nhưng khoá miễn phí chỉ có chừng 10–20 lượt mỗi ngày — hết lượt Mầm tự chuyển sang giọng miễn phí trong máy. Giọng <b>Azure</b> (Microsoft) dùng khoá + vùng Azure, hết lượt hoặc lỗi cũng tự chuyển sang giọng miễn phí trong máy.</p>
@@ -2914,7 +2963,7 @@ function settingsHtml(focus) {
   </section>
   <section class="set-sec about">
     <h3>${icon('sprout', 17)} Giới thiệu</h3>
-    <p class="set-note"><b>Mầm</b> · Tiếng Anh tự mọc mỗi ngày. Bản 1.5.<br>Học bằng nghe, đọc và gặp lại — không ngữ pháp, không học thuộc.</p>
+    <p class="set-note"><b>Mầm</b> · Tiếng Anh tự mọc mỗi ngày. Bản 1.6.<br>Học bằng nghe, đọc và gặp lại — không ngữ pháp, không học thuộc.</p>
   </section>`;
 }
 
@@ -3060,6 +3109,33 @@ function bindSettings(sheet, focus) {
   q('#set-goal')?.addEventListener('change', (e) => {
     S.profile.goalMin = Number(e.target.value) || 5;
     persist();
+  });
+  const reminderTimeInput = q('#set-reminder-time');
+  const reminderStatus = q('#reminder-status');
+  reminderTimeInput?.addEventListener('change', (e) => {
+    S.settings.reminderTime = normalizeReminderTime(e.target.value);
+    e.target.value = S.settings.reminderTime;
+    persist();
+  });
+  q('#btn-reminder-ics')?.addEventListener('click', () => {
+    const time = normalizeReminderTime(reminderTimeInput?.value || S.settings.reminderTime);
+    S.settings.reminderTime = time;
+    persist();
+    if (reminderTimeInput) reminderTimeInput.value = time;
+    const blob = new Blob([buildReminderIcs({ time })], { type: 'text/calendar;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = REMINDER_FILE;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 4000);
+    if (reminderStatus) {
+      reminderStatus.textContent = `Đã tải ${REMINDER_FILE} — mở tệp vừa tải để thêm vào Lịch (nhắc mỗi ngày lúc ${time}, tổng kết tuần vào Chủ nhật).`;
+      reminderStatus.className = 'set-status ok';
+    }
+    toast(`Đã tải lịch nhắc lúc ${time} mỗi ngày.`);
   });
   sheet.querySelectorAll('[data-set-topic]').forEach((b) =>
     b.addEventListener('click', () => {

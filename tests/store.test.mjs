@@ -13,6 +13,8 @@ import {
   markDayDone,
   addMinutes,
   computeStats,
+  computeWeekSummary,
+  startOfWeek,
   findPhrase,
   addPhrase,
   removePhrase,
@@ -52,6 +54,7 @@ test('defaultState has the expected shape', () => {
   assert.ok(Array.isArray(st.profile.topics) && st.profile.topics.length > 0);
   assert.equal(st.settings.aiKey, '');
   assert.equal(st.settings.ttsVoice, 'Kore');
+  assert.equal(st.settings.reminderTime, '20:00');
   assert.deepEqual(st.progress.doneDates, []);
   assert.deepEqual(st.progress.talkDone, {});
   assert.deepEqual(st.phrases, []);
@@ -124,6 +127,57 @@ test('computeStats summarises progress', () => {
   assert.equal(s.phraseCount, 1);
   assert.equal(s.dueCount, 1);
   assert.equal(s.doneToday, true);
+});
+
+test('startOfWeek returns the Monday of the week', () => {
+  assert.equal(startOfWeek('2026-12-28'), '2026-12-28');
+  assert.equal(startOfWeek('2026-12-29'), '2026-12-28');
+  assert.equal(startOfWeek('2027-01-03'), '2026-12-28');
+  assert.equal(startOfWeek('2027-01-01'), '2026-12-28');
+  assert.equal(startOfWeek('2026-12-27'), '2026-12-21');
+});
+
+test('computeWeekSummary counts this week up to today', () => {
+  const st = defaultState();
+  st.progress.doneDates = ['2026-12-27', '2026-12-29', '2026-12-31'];
+  addPhrase(st, { en: 'new this week', vi: 'mới' }, '2026-12-29');
+  const old = addPhrase(st, { en: 'from last week', vi: 'cũ' }, '2026-12-20').phrase;
+  reviewPhrase(st, old.id, true, '2026-12-30');
+  markTalkDone(st, TALKS[0].id, '2026-12-29');
+  markTalkDone(st, TALKS[1].id, '2026-12-20');
+  markTalkDone(st, TALKS[2].id, '2026-12-31');
+  archiveStory(st, STORIES[0], '2026-12-30', 5);
+  archiveStory(st, STORIES[1], '2026-12-20', 5);
+
+  const ws = computeWeekSummary(st, '2026-12-31');
+  assert.equal(ws.start, '2026-12-28');
+  assert.equal(ws.end, '2027-01-03');
+  assert.equal(ws.days.length, 7);
+  assert.deepEqual(ws.days.map((d) => d.label), ['T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'CN']);
+  assert.equal(ws.days[1].date, '2026-12-29');
+  assert.equal(ws.days[1].done, true);
+  assert.equal(ws.days[3].today, true);
+  assert.equal(ws.days[4].future, true);
+  assert.equal(ws.daysDone, 2, 'only 29 and 31 are inside this week up to today');
+  assert.equal(ws.daysElapsed, 4);
+  assert.equal(ws.newPhrases, 1);
+  assert.equal(ws.reviewed, 1);
+  assert.equal(ws.talks, 2);
+  assert.equal(ws.stories, 1);
+  assert.equal(ws.streak, 1);
+
+  const empty = computeWeekSummary(defaultState(), '2026-12-31');
+  assert.equal(empty.daysDone, 0);
+  assert.equal(empty.daysElapsed, 4);
+  assert.equal(empty.newPhrases, 0);
+  assert.equal(empty.talks, 0);
+  assert.equal(empty.stories, 0);
+  assert.equal(empty.streak, 0);
+
+  // Sunday closes the week: all 7 days elapsed
+  const sunday = computeWeekSummary(st, '2027-01-03');
+  assert.equal(sunday.daysElapsed, 7);
+  assert.equal(sunday.daysDone, 2);
 });
 
 test('addPhrase dedupes case-insensitively and schedules for tomorrow', () => {

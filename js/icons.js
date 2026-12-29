@@ -38,6 +38,8 @@ const ICONS = {
     '<path d="M12 21.5c-3.9 0-6.8-2.7-6.8-6.4 0-2.6 1.4-4.6 3.1-6 .3 1.5 1 2.3 1.9 2.8-.2-3.2 1.2-6.2 4.6-8.4.2 2.7 1.4 4.3 2.8 6.1 1 1.3 1.2 2.9 1.2 4.6 0 4.2-2.9 7.3-6.8 7.3z"/>',
   dots: '<circle cx="5" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.4" fill="currentColor" stroke="none"/>',
   lock: '<rect x="4.5" y="10.5" width="15" height="10" rx="2.5"/><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3"/>',
+  calendar:
+    '<rect x="3.5" y="5" width="17" height="15.5" rx="2.5"/><path d="M8 3v4M16 3v4M3.5 9.8h17"/>',
 };
 
 export function icon(name, size = 20, stroke = 1.8) {
