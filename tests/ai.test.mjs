@@ -37,6 +37,8 @@ const GOOD_STORY = {
 test('constants are sane', () => {
   assert.equal(DEFAULT_MODEL, 'gemini-flash-latest');
   assert.ok(AI_MODELS.includes(DEFAULT_MODEL));
+  assert.ok(AI_MODELS.includes('gemini-flash-lite-latest'));
+  assert.equal(new Set(AI_MODELS).size, AI_MODELS.length);
 });
 
 test('mapHttpError maps statuses to Vietnamese messages', () => {
@@ -160,6 +162,78 @@ test('callGemini sends config and returns joined text', async () => {
   assert.equal(captured.body.generationConfig.responseMimeType, 'application/json');
   assert.equal(captured.body.generationConfig.temperature, 0.5);
   assert.equal(captured.body.generationConfig.maxOutputTokens, 100);
+});
+
+test('callGemini falls back to the next model when the first is overloaded', async () => {
+  const seen = [];
+  const fetchImpl = async (url) => {
+    seen.push(url);
+    if (url.includes('/models/gemini-flash-latest:')) {
+      return { ok: false, status: 503, json: async () => ({ error: { message: 'high demand' } }) };
+    }
+    return { ok: true, status: 200, json: async () => ({ candidates: [{ content: { parts: [{ text: 'Hello' }] } }] }) };
+  };
+  const out = await callGemini({
+    key: 'k',
+    model: 'gemini-flash-latest',
+    contents: [{ role: 'user', parts: [{ text: 'Hi' }] }],
+    fetchImpl,
+  });
+  assert.equal(out, 'Hello');
+  assert.equal(seen.length, 2);
+  assert.match(seen[1], /\/models\/gemini-flash-lite-latest:/);
+});
+
+test('callGemini moves on after a retired model or quota, but not after a bad key', async () => {
+  const seen = [];
+  const fetchImpl = async (url) => {
+    seen.push(url.match(/models\/([^:]+):/)[1]);
+    if (url.includes('/models/gemini-2.5-flash:')) {
+      return { ok: false, status: 404, json: async () => ({ error: { message: 'no longer available' } }) };
+    }
+    if (url.includes('/models/gemini-flash-latest:')) {
+      return { ok: false, status: 429, json: async () => ({ error: { message: 'quota' } }) };
+    }
+    return { ok: true, status: 200, json: async () => ({ candidates: [{ content: { parts: [{ text: 'OK' }] } }] }) };
+  };
+  const out = await callGemini({
+    key: 'k',
+    model: 'gemini-2.5-flash',
+    contents: [{ role: 'user', parts: [{ text: 'Hi' }] }],
+    fetchImpl,
+  });
+  assert.equal(out, 'OK');
+  assert.deepEqual(seen, ['gemini-2.5-flash', 'gemini-flash-latest', 'gemini-flash-lite-latest']);
+
+  let calls = 0;
+  await assert.rejects(
+    callGemini({
+      key: 'bad',
+      contents: [{ role: 'user', parts: [{ text: 'Hi' }] }],
+      fetchImpl: async () => {
+        calls++;
+        return { ok: false, status: 401, json: async () => ({ error: { message: 'bad key' } }) };
+      },
+    }),
+    (e) => e.code === 'auth'
+  );
+  assert.equal(calls, 1);
+});
+
+test('callGemini reports server-busy after every model is overloaded', async () => {
+  let calls = 0;
+  await assert.rejects(
+    callGemini({
+      key: 'k',
+      contents: [{ role: 'user', parts: [{ text: 'x' }] }],
+      fetchImpl: async () => {
+        calls++;
+        return { ok: false, status: 503, json: async () => ({ error: { message: 'high demand' } }) };
+      },
+    }),
+    (e) => e.code === 'server' && /bận/.test(e.userMessage)
+  );
+  assert.equal(calls, AI_MODELS.length);
 });
 
 test('callGemini maps errors to AIError', async () => {

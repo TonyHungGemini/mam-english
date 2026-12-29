@@ -1,4 +1,4 @@
-const CACHE = 'mam-v2';
+const CACHE = 'mam-v4';
 const KEEP = new Set([CACHE, 'mam-tts-v1']);
 const SHELL = [
   './',

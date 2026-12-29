@@ -49,9 +49,10 @@ import {
 } from './js/speech.js';
 import {
   TTS_MODELS,
-  TTS_VOICES,
+  VOICE_GROUPS,
   DEFAULT_TTS_VOICE,
   voiceLabel,
+  voicesByGender,
   ttsCacheKey,
   geminiTts,
 } from './js/tts.js';
@@ -2057,8 +2058,11 @@ function settingsHtml(focus) {
     ),
   ].join('');
   const ttsVoice = st.ttsVoice || DEFAULT_TTS_VOICE;
-  const ttsVoiceOpts = TTS_VOICES.map(
-    (v) => `<option value="${esc(v.id)}" ${v.id === ttsVoice ? 'selected' : ''}>${esc(voiceLabel(v.id))}</option>`
+  const ttsVoiceOpts = VOICE_GROUPS.map(
+    (g) =>
+      `<optgroup label="${esc(g.label)}">${voicesByGender(g.id)
+        .map((v) => `<option value="${esc(v.id)}" ${v.id === ttsVoice ? 'selected' : ''}>${esc(voiceLabel(v.id))}</option>`)
+        .join('')}</optgroup>`
   ).join('');
   return `
   <div class="sheet-head"><h2>Cài đặt</h2><button class="icon-btn" data-close-sheet="1" type="button" aria-label="Đóng">${icon('x', 22)}</button></div>

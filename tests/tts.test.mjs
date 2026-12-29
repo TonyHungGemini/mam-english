@@ -6,6 +6,8 @@ import {
   DEFAULT_TTS_MODEL,
   DEFAULT_TTS_VOICE,
   TTS_VOICES,
+  VOICE_GROUPS,
+  voicesByGender,
   voiceLabel,
   ttsCacheKey,
   b64ToBytes,
@@ -35,11 +37,16 @@ function errorResponse(status, message) {
 
 const fourBytes = new Uint8Array([1, 2, 3, 4]);
 
-test('voice catalogue is complete and labelled', () => {
+test('voice catalogue is complete and grouped by gender', () => {
   assert.ok(TTS_VOICES.length >= 6);
-  assert.ok(TTS_VOICES.every((v) => v.id && v.vi));
+  assert.ok(TTS_VOICES.every((v) => v.id && v.vi && (v.gender === 'nam' || v.gender === 'nu')));
   assert.equal(new Set(TTS_VOICES.map((v) => v.id)).size, TTS_VOICES.length);
+  assert.deepEqual(VOICE_GROUPS.map((g) => g.id), ['nam', 'nu']);
+  assert.ok(voicesByGender('nam').length >= 6);
+  assert.ok(voicesByGender('nu').length >= 4);
+  assert.equal(voicesByGender('nam').length + voicesByGender('nu').length, TTS_VOICES.length);
   assert.match(voiceLabel('Kore'), /^Kore — /);
+  assert.match(voiceLabel('Orus'), /^Orus — /);
   assert.equal(voiceLabel('Unknown'), 'Unknown');
   assert.ok(TTS_MODELS.includes(DEFAULT_TTS_MODEL));
   assert.equal(DEFAULT_TTS_VOICE, 'Kore');

@@ -8,15 +8,29 @@ export const DEFAULT_TTS_MODEL = TTS_MODELS[0];
 export const DEFAULT_TTS_VOICE = 'Kore';
 
 export const TTS_VOICES = [
-  { id: 'Kore', vi: 'vững, rõ ràng' },
-  { id: 'Leda', vi: 'trẻ trung, tươi' },
-  { id: 'Zephyr', vi: 'sáng, trong' },
-  { id: 'Aoede', vi: 'nhẹ nhàng, tự nhiên' },
-  { id: 'Callirrhoe', vi: 'dễ chịu, thoải mái' },
-  { id: 'Puck', vi: 'hồ hởi, nhanh nhẹn' },
-  { id: 'Charon', vi: 'thân mật, đời thường' },
-  { id: 'Fenrir', vi: 'sống động, hào hứng' },
+  { id: 'Orus', gender: 'nam', vi: 'trầm, chắc' },
+  { id: 'Charon', gender: 'nam', vi: 'điềm tĩnh, kể chuyện' },
+  { id: 'Fenrir', gender: 'nam', vi: 'hào hứng, sống động' },
+  { id: 'Puck', gender: 'nam', vi: 'tươi, nhanh nhảu' },
+  { id: 'Iapetus', gender: 'nam', vi: 'trong, rõ chữ' },
+  { id: 'Enceladus', gender: 'nam', vi: 'trầm, thì thầm' },
+  { id: 'Algieba', gender: 'nam', vi: 'êm, mượt' },
+  { id: 'Alnilam', gender: 'nam', vi: 'vững, dứt khoát' },
+  { id: 'Kore', gender: 'nu', vi: 'vững, rõ ràng' },
+  { id: 'Leda', gender: 'nu', vi: 'trẻ trung, tươi' },
+  { id: 'Zephyr', gender: 'nu', vi: 'sáng, trong' },
+  { id: 'Aoede', gender: 'nu', vi: 'nhẹ nhàng, tự nhiên' },
+  { id: 'Callirrhoe', gender: 'nu', vi: 'dễ chịu, thoải mái' },
 ];
+
+export const VOICE_GROUPS = [
+  { id: 'nam', label: 'Giọng nam' },
+  { id: 'nu', label: 'Giọng nữ' },
+];
+
+export function voicesByGender(gender) {
+  return TTS_VOICES.filter((v) => v.gender === gender);
+}
 
 export function voiceLabel(id) {
   const v = TTS_VOICES.find((x) => x.id === id);

@@ -3,9 +3,9 @@ import { countWords, findSentence, containsPhrase, shortHash } from './text.js';
 export const DEFAULT_MODEL = 'gemini-flash-latest';
 export const AI_MODELS = [
   'gemini-flash-latest',
-  'gemini-2.5-flash',
-  'gemini-2.5-flash-lite',
-  'gemini-2.0-flash',
+  'gemini-flash-lite-latest',
+  'gemini-3.5-flash',
+  'gemini-3.5-flash-lite',
 ];
 
 const ENDPOINT = 'https://generativelanguage.googleapis.com/v1beta/models';
@@ -39,7 +39,9 @@ export function mapHttpError(status, detail = '') {
   return { code: 'unknown', message: 'Gia sư chưa trả lời được. Thử lại nhé.' };
 }
 
-export async function callGemini({
+const RETRY_CODES = new Set(['server', 'quota', 'model']);
+
+async function callModel({
   key,
   model,
   system = '',
@@ -51,11 +53,7 @@ export async function callGemini({
   signal,
   fetchImpl = fetch,
 }) {
-  if (!String(key || '').trim()) {
-    throw new AIError('nokey', 'Chưa có khoá AI. Thêm khoá Gemini miễn phí trong Cài đặt nhé.');
-  }
-  const mdl = String(model || DEFAULT_MODEL).trim() || DEFAULT_MODEL;
-  const url = `${ENDPOINT}/${encodeURIComponent(mdl)}:generateContent?key=${encodeURIComponent(String(key).trim())}`;
+  const url = `${ENDPOINT}/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(String(key).trim())}`;
   const body = {
     contents,
     generationConfig: { temperature, maxOutputTokens: maxTokens },
@@ -107,6 +105,28 @@ export async function callGemini({
     throw new AIError('empty', 'Gia sư trả lời trống. Thử lại nhé.');
   }
   return text;
+}
+
+/**
+ * Gọi Gemini với mô hình đã chọn; nếu mô hình đó quá tải, hết lượt hoặc đã bị gỡ
+ * thì tự thử các mô hình kế tiếp trong AI_MODELS — mỗi mô hình có hạn mức riêng.
+ */
+export async function callGemini({ key, model, signal, ...rest }) {
+  if (!String(key || '').trim()) {
+    throw new AIError('nokey', 'Chưa có khoá AI. Thêm khoá Gemini miễn phí trong Cài đặt nhé.');
+  }
+  const want = String(model || DEFAULT_MODEL).trim() || DEFAULT_MODEL;
+  const list = [...new Set([want, ...AI_MODELS])];
+  let last = null;
+  for (const mdl of list) {
+    try {
+      return await callModel({ key, model: mdl, signal, ...rest });
+    } catch (e) {
+      if (!(e instanceof AIError) || !RETRY_CODES.has(e.code) || signal?.aborted) throw e;
+      last = e;
+    }
+  }
+  throw last;
 }
 
 export function parseJsonLoose(text) {
