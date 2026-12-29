@@ -1,5 +1,6 @@
-const CACHE = 'mam-v6';
-const KEEP = new Set([CACHE, 'mam-tts-v1']);
+const CACHE = 'mam-v7';
+const KEEP = new Set([CACHE, 'mam-tts-v1', 'mam-piper-v1']);
+const VENDOR_DIR = new URL('./tts/piper/', self.location.href).pathname;
 const SHELL = [
   './',
   './index.html',
@@ -12,6 +13,9 @@ const SHELL = [
   './js/ai.js',
   './js/speech.js',
   './js/tts.js',
+  './js/piper-voices.js',
+  './js/piper.js',
+  './js/piper.worker.js',
   './js/icons.js',
   './manifest.webmanifest',
   './icons/icon.svg',
@@ -39,6 +43,24 @@ self.addEventListener('fetch', (event) => {
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
+
+  // Engine giọng miễn phí (wasm, dữ liệu espeak): cache-first để mở tức thì và dùng offline.
+  if (url.pathname.startsWith(VENDOR_DIR)) {
+    event.respondWith(
+      caches.match(req).then(
+        (hit) =>
+          hit ||
+          fetch(req).then((res) => {
+            if (res && res.ok) {
+              const copy = res.clone();
+              caches.open(CACHE).then((cache) => cache.put(req, copy)).catch(() => {});
+            }
+            return res;
+          })
+      )
+    );
+    return;
+  }
 
   event.respondWith(
     fetch(req)

@@ -59,6 +59,17 @@ import {
   ttsCacheKey,
   geminiTts,
 } from './js/tts.js';
+import {
+  PIPER_VOICES,
+  PIPER_PREFIX,
+  DEFAULT_LOCAL_VOICE,
+  isLocalVoice,
+  localVoiceId,
+  localVoiceLabel,
+  speechEngine,
+  fallbackAfterGemini,
+} from './js/piper-voices.js';
+import { piperSupported, piperSynth, piperStored } from './js/piper.js';
 import { icon } from './js/icons.js';
 
 let S = loadState();
@@ -121,6 +132,8 @@ let ttsEl = null;
 let ttsFinish = null;
 let ttsCtrl = null;
 let voiceSeq = 0;
+let geminiDownDay = '';
+let geminiDownNotedDay = '';
 
 function stopTts() {
   if (ttsCtrl) {
@@ -242,9 +255,44 @@ function speakMachine(text, speed) {
 }
 
 /**
- * Đọc bằng giọng người thật (Gemini) khi có khoá AI và có mạng;
- * tự rơi về giọng trong máy khi lỗi, hết lượt hoặc mất mạng.
- * onState: 'preparing' khi đang xin giọng, 'playing' khi đang phát.
+ * Tạo (hoặc lấy lại từ bộ nhớ) giọng miễn phí Piper cho một đoạn.
+ * onState: 'preparing' kèm nhãn tiến độ tải / tạo giọng.
+ */
+async function localSpeechUrl(content, voiceId, { seq, onState } = {}) {
+  const ckey = ttsCacheKey(content, PIPER_PREFIX + voiceId);
+  const hit = await cachedTtsUrl(ckey);
+  if (hit) return hit;
+  if (seq !== voiceSeq) return '';
+  onState?.('preparing', 'Đang chuẩn bị giọng miễn phí…');
+  try {
+    const res = await piperSynth(voiceId, content, {
+      onProgress: (p) => {
+        if (seq !== voiceSeq) return;
+        if (p.phase === 'download') {
+          const pct = p.total ? Math.min(99, Math.floor((p.loaded / p.total) * 100)) : null;
+          onState?.('preparing', pct !== null ? `Đang tải giọng miễn phí ${pct}%…` : 'Đang tải giọng miễn phí…');
+        } else if (p.phase === 'load') {
+          onState?.('preparing', 'Đang mở giọng miễn phí…');
+        } else if (p.phase === 'synth') {
+          onState?.('preparing', 'Đang tạo giọng đọc…');
+        }
+      },
+    });
+    if (seq !== voiceSeq) return '';
+    const blob = new Blob([res.wav], { type: 'audio/wav' });
+    return await saveTtsBlob(ckey, blob);
+  } catch (e) {
+    if (seq !== voiceSeq) return '';
+    toast(e?.message || 'Giọng miễn phí chưa đọc được.');
+    return '';
+  }
+}
+
+/**
+ * Đọc bằng giọng người thật: giọng miễn phí Piper chạy trong máy (không giới hạn lượt)
+ * hoặc Gemini (khi còn lượt). Hết lượt / lỗi / mất mạng thì tự rơi về giọng miễn phí,
+ * cuối cùng mới đến giọng máy.
+ * onState: 'preparing' (kèm nhãn) khi đang lấy giọng, 'playing' khi đang phát.
  */
 async function speakText(text, { rateMul = 1, onState } = {}) {
   stopVoice();
@@ -252,13 +300,39 @@ async function speakText(text, { rateMul = 1, onState } = {}) {
   const content = String(text || '').trim();
   if (!content) return false;
   const speed = (Number(S.settings.rate) || 0.95) * rateMul;
+  const voice = S.settings.ttsVoice || DEFAULT_TTS_VOICE;
+  const local = piperSupported();
+  const online = !offline();
+  const day = todayStr();
+  if (geminiDownDay !== day) geminiDownDay = '';
+  const fallbackId = isLocalVoice(voice) ? localVoiceId(voice) : DEFAULT_LOCAL_VOICE;
+  let stored = null;
+  const localReady = async () => {
+    if (stored === null) stored = local ? await piperStored(fallbackId) : false;
+    return stored;
+  };
 
-  if (!hasAI() || offline()) {
+  const engine = speechEngine({
+    voice,
+    hasAI: hasAI(),
+    online,
+    geminiDown: geminiDownDay === day,
+    localSupported: local,
+    localStored: await localReady(),
+  });
+
+  if (engine === 'local') {
+    const localUrl = await localSpeechUrl(content, fallbackId, { seq, onState });
+    if (seq !== voiceSeq) return false;
+    onState?.('playing');
+    if (!localUrl) return speakMachine(content, speed);
+    return playTtsUrl(localUrl, speed);
+  }
+  if (engine === 'machine') {
     onState?.('playing');
     return speakMachine(content, speed);
   }
 
-  const voice = S.settings.ttsVoice || DEFAULT_TTS_VOICE;
   const ckey = ttsCacheKey(content, voice);
   let url = await cachedTtsUrl(ckey);
   if (!url) {
@@ -277,7 +351,38 @@ async function speakText(text, { rateMul = 1, onState } = {}) {
       url = await saveTtsBlob(ckey, blob);
     } catch (e) {
       if (seq !== voiceSeq) return false;
-      if (e?.code !== 'aborted') toast(e?.userMessage || 'Chưa lấy được giọng đọc.');
+      if (e?.code !== 'aborted') {
+        const hard = ['quota', 'model', 'invalid'].includes(e?.code);
+        if (hard) geminiDownDay = day;
+        if (ttsCtrl === ctrl) ttsCtrl = null;
+        const fb = fallbackAfterGemini({ online, localSupported: local, localStored: await localReady() });
+        if (fb === 'local') {
+          if (!(await localReady())) {
+            const ok = confirm(
+              'Giọng Gemini đang hết lượt. Tải giọng miễn phí (~60 MB, chỉ một lần) để Mầm đọc tiếp không giới hạn lượt nhé?'
+            );
+            if (!ok) {
+              toast('Mầm dùng giọng máy cho đoạn này. Có thể chọn giọng miễn phí trong Cài đặt.');
+              onState?.('playing');
+              return speakMachine(content, speed);
+            }
+          }
+          if (geminiDownNotedDay !== day) {
+            geminiDownNotedDay = day;
+            toast(
+              hard
+                ? 'Hết lượt giọng Gemini hôm nay — Mầm chuyển sang giọng miễn phí trong máy.'
+                : 'Giọng Gemini chưa dùng được lúc này — Mầm chuyển sang giọng miễn phí trong máy.'
+            );
+          }
+          const localUrl = await localSpeechUrl(content, fallbackId, { seq, onState });
+          if (seq !== voiceSeq) return false;
+          onState?.('playing');
+          if (!localUrl) return speakMachine(content, speed);
+          return playTtsUrl(localUrl, speed);
+        }
+        toast(e?.userMessage || 'Chưa lấy được giọng đọc.');
+      }
     } finally {
       if (ttsCtrl === ctrl) ttsCtrl = null;
     }
@@ -851,9 +956,9 @@ async function playTalk(sess, btn, { rateMul = 1, label = 'Nghe cả đoạn' } 
     }
     const ok = await speakText(talk.lines[i].en, {
       rateMul,
-      onState: (st) => {
+      onState: (st, msg) => {
         if (run === talkPlaySeq && btn?.classList.contains('playing')) {
-          setBtn(btn, true, st === 'preparing' ? 'Đang chuẩn bị giọng…' : 'Đang đọc…');
+          setBtn(btn, true, st === 'preparing' ? msg || 'Đang chuẩn bị giọng…' : 'Đang đọc…');
         }
       },
     });
@@ -1357,9 +1462,9 @@ function bindRead(sess) {
     setPlaying(btn, true, label);
     await speakText(bodyText, {
       rateMul,
-      onState: (st) => {
+      onState: (st, msg) => {
         if (!btn.classList.contains('playing')) return;
-        setPlaying(btn, true, label, st === 'preparing' ? 'Đang chuẩn bị giọng…' : 'Đang đọc…');
+        setPlaying(btn, true, label, st === 'preparing' ? msg || 'Đang chuẩn bị giọng…' : 'Đang đọc…');
       },
     });
     setPlaying(btn, false, label);
@@ -1492,9 +1597,9 @@ function bindLine(sess) {
     setLinePlaying(btn, true, label);
     await speakText(line, {
       rateMul,
-      onState: (st) => {
+      onState: (st, msg) => {
         if (!btn.classList.contains('playing')) return;
-        setLinePlaying(btn, true, label, st === 'preparing' ? 'Đang chuẩn bị giọng…' : 'Đang đọc…');
+        setLinePlaying(btn, true, label, st === 'preparing' ? msg || 'Đang chuẩn bị giọng…' : 'Đang đọc…');
       },
     });
     setLinePlaying(btn, false, label);
@@ -2462,12 +2567,16 @@ function settingsHtml(focus) {
     ),
   ].join('');
   const ttsVoice = st.ttsVoice || DEFAULT_TTS_VOICE;
-  const ttsVoiceOpts = VOICE_GROUPS.map(
+  const localGroup = `<optgroup label="Miễn phí — trong máy, không giới hạn lượt">${PIPER_VOICES.map(
+    (v) => `<option value="${esc(PIPER_PREFIX + v.id)}" ${PIPER_PREFIX + v.id === ttsVoice ? 'selected' : ''}>${esc(localVoiceLabel(v.id))}</option>`
+  ).join('')}</optgroup>`;
+  const geminiGroups = VOICE_GROUPS.map(
     (g) =>
-      `<optgroup label="${esc(g.label)}">${voicesByGender(g.id)
+      `<optgroup label="${esc(g.label)} — Gemini${hasAI() ? '' : ' (cần khoá)'}">${voicesByGender(g.id)
         .map((v) => `<option value="${esc(v.id)}" ${v.id === ttsVoice ? 'selected' : ''}>${esc(voiceLabel(v.id))}</option>`)
         .join('')}</optgroup>`
   ).join('');
+  const ttsVoiceOpts = localGroup + geminiGroups;
   return `
   <div class="sheet-head"><h2>Cài đặt</h2><button class="icon-btn" data-close-sheet="1" type="button" aria-label="Đóng">${icon('x', 22)}</button></div>
   <section class="set-sec ${focus === 'ai' ? 'focus' : ''}" id="sec-ai">
@@ -2508,13 +2617,10 @@ function settingsHtml(focus) {
   </section>
   <section class="set-sec">
     <h3>${icon('volume', 17)} Giọng đọc</h3>
-    ${
-      hasAI()
-        ? `<p class="set-note">Giọng người thật do Gemini đọc — có cảm xúc, tự nhiên như người thật đang kể chuyện. Mầm ghi nhớ những đoạn đã nghe nên mở lại không tốn lượt; khoá miễn phí cho chừng 10–20 lượt mỗi ngày, hết thì Mầm tự chuyển sang giọng trong máy.</p>
-    <label class="field"><span>Chất giọng</span><select id="set-tts-voice">${ttsVoiceOpts}</select></label>`
-        : `<p class="set-note">Dán khoá Gemini ở mục Gia sư AI phía trên để nghe giọng người thật — đọc như một người đang kể chuyện, không còn đều đều như người máy. Chưa có khoá thì Mầm dùng giọng trong máy.</p>`
-    }
-    <label class="field"><span>${hasAI() ? 'Giọng dự phòng trong máy' : 'Giọng tiếng Anh'}</span><select id="set-voice">${voiceOpts}</select></label>
+    <p class="set-note">Giọng <b>miễn phí</b> (mã nguồn mở Piper) đọc ngay trong máy: không giới hạn lượt, không cần khoá, chỉ tải giọng (~60 MB) một lần khi nghe lần đầu. Giọng <b>Gemini</b> tự nhiên hơn nhưng khoá miễn phí chỉ có chừng 10–20 lượt mỗi ngày — hết lượt Mầm tự chuyển sang giọng miễn phí trong máy.</p>
+    <label class="field"><span>Chất giọng</span><select id="set-tts-voice">${ttsVoiceOpts}</select></label>
+    <p class="set-status" id="tts-free-status"></p>
+    <label class="field"><span>${hasAI() ? 'Giọng máy dự phòng' : 'Giọng tiếng Anh trong máy'}</span><select id="set-voice">${voiceOpts}</select></label>
     <label class="field"><span>Tốc độ: <b id="set-rate-val">${(Number(st.rate) || 0.95).toFixed(2)}×</b></span>
       <input id="set-rate" type="range" min="0.6" max="1.2" step="0.05" value="${Number(st.rate) || 0.95}">
     </label>
@@ -2633,7 +2739,30 @@ function bindSettings(sheet, focus) {
   ttsVoiceSel?.addEventListener('change', (e) => {
     S.settings.ttsVoice = e.target.value;
     persist();
+    refreshFreeStatus();
   });
+  const freeStatus = q('#tts-free-status');
+  const refreshFreeStatus = async () => {
+    if (!freeStatus) return;
+    const cur = S.settings.ttsVoice || DEFAULT_TTS_VOICE;
+    if (!isLocalVoice(cur)) {
+      freeStatus.textContent = piperSupported()
+        ? 'Hết lượt Gemini, Mầm tự dùng giọng miễn phí đã tải trong máy (chưa tải thì hỏi trước khi tải).'
+        : '';
+      return;
+    }
+    if (!piperSupported()) {
+      freeStatus.textContent = 'Trình duyệt này chưa chạy được giọng miễn phí.';
+      return;
+    }
+    const id = localVoiceId(cur);
+    const ready = await piperStored(id);
+    if (S.settings.ttsVoice !== cur) return;
+    freeStatus.textContent = ready
+      ? 'Giọng này đã có sẵn trong máy — đọc không giới hạn lượt, không cần mạng.'
+      : 'Lần nghe đầu tiên sẽ tải giọng này (~60 MB), sau đó đọc không giới hạn lượt và không cần mạng.';
+  };
+  refreshFreeStatus();
   rate?.addEventListener('input', () => {
     rateVal.textContent = `${Number(rate.value).toFixed(2)}×`;
   });
@@ -2642,10 +2771,12 @@ function bindSettings(sheet, focus) {
     persist();
   });
   const testBtn = q('#btn-voice-test');
-  const setTestLabel = (on, st) => {
+  const setTestLabel = (on, st, msg) => {
     if (!testBtn) return;
     testBtn.classList.toggle('playing', on);
-    testBtn.innerHTML = `${icon('volume', 16)} ${on ? (st === 'preparing' ? 'Đang chuẩn bị giọng…' : 'Đang đọc…') : 'Nghe thử'}`;
+    testBtn.innerHTML = `${icon('volume', 16)} ${
+      on ? (st === 'preparing' ? esc(msg || 'Đang chuẩn bị giọng…') : 'Đang đọc…') : 'Nghe thử'
+    }`;
   };
   testBtn?.addEventListener('click', async () => {
     if (testBtn.classList.contains('playing')) {
@@ -2657,12 +2788,13 @@ function bindSettings(sheet, focus) {
     await speakText(
       'Hello! This is how I sound. Let us read a little story together — a quiet morning in the garden.',
       {
-        onState: (st) => {
-          if (testBtn.classList.contains('playing')) setTestLabel(true, st);
+        onState: (st, msg) => {
+          if (testBtn.classList.contains('playing')) setTestLabel(true, st, msg);
         },
       }
     );
     setTestLabel(false);
+    refreshFreeStatus();
   });
 
   q('#btn-export')?.addEventListener('click', () => {
