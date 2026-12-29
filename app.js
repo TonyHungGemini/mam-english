@@ -35,6 +35,9 @@ import {
   buildRevisitItems,
   addLine,
   removeLine,
+  archiveStory,
+  findArchivedStory,
+  removeArchivedStory,
   recordStorySeen,
   pickOfflineStory,
   pushChat,
@@ -760,6 +763,18 @@ function renderHome() {
         .join('')}</div>
     </section>
     ${
+      S.stories.length
+        ? `<section class="card recent-card stories-entry">
+      <div class="card-head"><h3>Truyện đã đọc</h3><button class="link-btn" data-go-stories="1">Mở</button></div>
+      <p class="talk-entry-sub">${S.stories.length} truyện đã cất — đọc lại cả truyện, cụm từ và câu hỏi.</p>
+      <div class="phrase-chips">${S.stories
+        .slice(0, 3)
+        .map((e) => `<button class="chip-phrase" data-open-story="${esc(e.id)}">${esc(e.story.title)}</button>`)
+        .join('')}</div>
+    </section>`
+        : ''
+    }
+    ${
       recent.length
         ? `<section class="card recent-card">
       <div class="card-head"><h3>Sổ tay gần đây</h3><button class="link-btn" data-go-notebook="1">Mở sổ tay</button></div>
@@ -778,6 +793,14 @@ function renderHome() {
   $('#btn-bonus', root)?.addEventListener('click', () => startSession({ bonus: true }));
   $('[data-go-chat]', root)?.addEventListener('click', () => show('chat'));
   $('[data-go-notebook]', root)?.addEventListener('click', () => show('notebook'));
+  $('[data-go-stories]', root)?.addEventListener('click', () => {
+    uiState.notebookFilter = 'stories';
+    uiState.notebookQuery = '';
+    show('notebook');
+  });
+  $$('[data-open-story]', root).forEach((b) =>
+    b.addEventListener('click', () => openStoryReader(b.dataset.openStory))
+  );
   $('[data-go-talk]', root)?.addEventListener('click', () => {
     uiState.talkTopic = 'all';
     show('talk');
@@ -1296,6 +1319,7 @@ function finishSession() {
   sess.minutes = minutes;
   if (!sess.bonus) markDayDone(S, sess.date);
   if (sess.type === 'talk' && sess.talkId) markTalkDone(S, sess.talkId, sess.date);
+  if (sess.type === 'story' && sess.story) archiveStory(S, sess.story, sess.date, minutes);
   addMinutes(S, minutes);
   persist();
   renderSession();
@@ -2364,10 +2388,11 @@ function renderNotebook() {
         <button class="chip ${f === 'all' ? 'on' : ''}" data-filter="all" type="button">Tất cả (${S.phrases.length})</button>
         <button class="chip ${f === 'due' ? 'on' : ''}" data-filter="due" type="button">Chờ gặp lại (${st.dueCount})</button>
         <button class="chip ${f === 'lines' ? 'on' : ''}" data-filter="lines" type="button">Câu hay (${S.lines.length})</button>
+        <button class="chip ${f === 'stories' ? 'on' : ''}" data-filter="stories" type="button">Truyện đã đọc (${S.stories.length})</button>
       </div>
     </div>
     ${
-      st.dueCount > 0 && f !== 'lines'
+      st.dueCount > 0 && f !== 'lines' && f !== 'stories'
         ? `<button class="btn btn-soft due-cta" id="btn-practice" type="button">${icon('refresh', 17)} Gặp lại ${st.dueCount} cụm từ đến hạn</button>`
         : ''
     }
@@ -2381,6 +2406,44 @@ function renderNotebookList() {
   if (!host) return;
   const today = todayStr();
   const q = uiState.notebookQuery.trim().toLowerCase();
+  if (uiState.notebookFilter === 'stories') {
+    const list = S.stories.filter(
+      (e) => !q || e.story.title.toLowerCase().includes(q) || (e.story.titleVi || '').toLowerCase().includes(q)
+    );
+    host.innerHTML = list.length
+      ? list
+          .map((e) => {
+            const st = e.story;
+            const lvl = levelInfo(st.level || S.profile.level);
+            const meta = [
+              lvl.tag,
+              st.topic ? topicLabel(st.topic) : '',
+              st.source === 'ai' ? 'AI viết' : 'Truyện có sẵn',
+              `đọc ${dateLabelVi(e.readAt)}`,
+              e.times > 1 ? `${e.times} lần` : '',
+            ]
+              .filter(Boolean)
+              .join(' · ');
+            return `<div class="nb-card nb-story" data-open-story="${esc(e.id)}">
+          <div class="nb-main">
+            <p class="nb-en">${esc(st.title)}</p>
+            ${st.titleVi ? `<p class="nb-vi">${esc(st.titleVi)}</p>` : ''}
+            <p class="nb-meta">${esc(meta)}</p>
+          </div>
+          <div class="nb-actions">
+            <button class="icon-btn" data-open-story="${esc(e.id)}" aria-label="Đọc lại">${icon('book', 19)}</button>
+            <button class="icon-btn" data-del-story="${esc(e.id)}" aria-label="Xoá">${icon('trash', 19)}</button>
+          </div>
+        </div>`;
+          })
+          .join('')
+      : `<div class="card empty-card">${
+          q
+            ? 'Không tìm thấy truyện nào khớp.'
+            : 'Chưa có truyện nào được cất. Đọc xong một buổi, truyện sẽ nằm ở đây để xem lại cả truyện, cụm từ và câu hỏi.'
+        }</div>`;
+    return;
+  }
   if (uiState.notebookFilter === 'lines') {
     const lines = S.lines.filter((l) => !q || l.en.toLowerCase().includes(q));
     host.innerHTML = lines.length
@@ -2468,7 +2531,152 @@ function bindNotebook() {
       persist();
       toast('Đã xoá câu hay.');
       renderNotebook();
+      return;
     }
+    const ds = e.target.closest('[data-del-story]');
+    if (ds) {
+      removeArchivedStory(S, ds.dataset.delStory);
+      persist();
+      toast('Đã xoá truyện khỏi kệ.');
+      renderNotebook();
+      return;
+    }
+    const os = e.target.closest('[data-open-story]');
+    if (os) openStoryReader(os.dataset.openStory);
+  });
+}
+
+/* ------------------------------ Truyện đã đọc ------------------------------ */
+
+function openStoryReader(id) {
+  const entry = findArchivedStory(S, id);
+  if (!entry) {
+    toast('Không tìm thấy truyện này.');
+    return;
+  }
+  const st = entry.story;
+  const lvl = levelInfo(st.level || S.profile.level);
+  const meta = [
+    `<span class="pill">${esc(lvl.tag)} · ${esc(lvl.label)}</span>`,
+    st.topic ? `<span class="pill">${esc(topicLabel(st.topic))}</span>` : '',
+    st.source === 'ai'
+      ? `<span class="pill pill-ai">${icon('sparkle', 13)} AI viết cho bạn</span>`
+      : `<span class="pill">Truyện có sẵn</span>`,
+  ]
+    .filter(Boolean)
+    .join('');
+  const bodyHtml = splitParagraphs(st.body)
+    .map((para) => {
+      const tokens = planTokens(para, st.chunks);
+      return `<p>${tokens
+        .map((tk) =>
+          tk.t === 'chunk'
+            ? `<button type="button" class="tok-chunk" data-jump-chunk="${tk.c}">${esc(tk.v)}</button>`
+            : esc(tk.v)
+        )
+        .join('')}</p>`;
+    })
+    .join('');
+  const chunksHtml = st.chunks
+    .map(
+      (c, i) => `<div class="card chunk-card revealed" data-chunk-card="${i}">
+        <div class="chunk-top">
+          <p class="chunk-en">${esc(c.en)}</p>
+          <button class="icon-btn" data-say="${esc(c.en)}" aria-label="Nghe">${icon('volume', 19)}</button>
+        </div>
+        <p class="chunk-vi">${esc(c.vi)}</p>
+        ${c.note ? `<p class="chunk-note">${esc(c.note)}</p>` : ''}
+        ${c.hint ? `<p class="nb-hint">${esc(c.hint)}</p>` : ''}
+      </div>`
+    )
+    .join('');
+  const picks = {};
+  const quizHtml = () => (st.questions || []).map((q, qi) => quizCard(q, qi, picks[qi])).join('');
+  const readLine =
+    entry.times > 1
+      ? `Đọc lần đầu ${dateLabelVi(entry.readAt)} · đã đọc ${entry.times} lần`
+      : `Đọc ngày ${dateLabelVi(entry.readAt)}`;
+
+  const html = `
+    <div class="arc">
+      <div class="sheet-head">
+        <p class="eyebrow">TRUYỆN ĐÃ ĐỌC</p>
+        <button class="icon-btn" data-close-sheet="1" aria-label="Đóng">${icon('x', 22)}</button>
+      </div>
+      <div class="story-meta">${meta}</div>
+      <h2 class="story-title">${esc(st.title)}</h2>
+      ${st.titleVi ? `<p class="story-sub">${esc(st.titleVi)}</p>` : ''}
+      <p class="arc-date">${esc(readLine)}</p>
+      <div class="read-controls">
+        <button class="btn btn-soft btn-sm" id="arc-play">${icon('volume', 18)} <span>Nghe cả bài</span></button>
+        <button class="btn btn-ghost btn-sm" id="arc-play-slow">Nghe chậm</button>
+      </div>
+      <div class="story-body">${bodyHtml}</div>
+      <p class="eyebrow arc-sec">CỤM TỪ TRONG TRUYỆN</p>
+      ${st.chunks.length ? `<div class="chunk-list">${chunksHtml}</div>` : '<div class="card empty-card">Truyện này không có cụm từ kèm theo.</div>'}
+      <p class="eyebrow arc-sec">CÂU HỎI</p>
+      ${
+        st.questions.length
+          ? `<p class="hint-line">Chạm đáp án để xem lại — không tính điểm.</p><div class="quiz-list" id="arc-quiz">${quizHtml()}</div>`
+          : '<div class="card empty-card">Truyện này không có câu hỏi kèm theo.</div>'
+      }
+      <div class="gloss-actions">
+        <button class="btn btn-ghost btn-sm" data-close-sheet="1" type="button">Đóng</button>
+      </div>
+    </div>`;
+
+  openSheet(html, {
+    className: 'sheet-reader',
+    onMount(sheet) {
+      const text = splitParagraphs(st.body).join('\n\n');
+      const setBtn = (btn, on, label, shown) => {
+        btn.classList.toggle('playing', on);
+        const now = on ? shown || 'Đang đọc…' : label;
+        const sp = btn.querySelector('span');
+        if (sp) sp.textContent = now;
+        else btn.textContent = now;
+      };
+      const play = async (btn, rateMul, label) => {
+        if (btn.classList.contains('playing')) {
+          stopVoice();
+          setBtn(btn, false, label);
+          return;
+        }
+        setBtn(btn, true, label);
+        await speakText(text, {
+          rateMul,
+          onState: (s, msg) => {
+            if (!btn.classList.contains('playing')) return;
+            setBtn(btn, true, label, s === 'preparing' ? msg || 'Đang chuẩn bị giọng…' : 'Đang đọc…');
+          },
+        });
+        setBtn(btn, false, label);
+      };
+      const playBtn = sheet.querySelector('#arc-play');
+      const slowBtn = sheet.querySelector('#arc-play-slow');
+      playBtn?.addEventListener('click', () => play(playBtn, 1, 'Nghe cả bài'));
+      slowBtn?.addEventListener('click', () => play(slowBtn, 0.78, 'Nghe chậm'));
+      sheet.querySelector('.story-body')?.addEventListener('click', (e) => {
+        const tok = e.target.closest('[data-jump-chunk]');
+        if (!tok) return;
+        const card = sheet.querySelector(`[data-chunk-card="${Number(tok.dataset.jumpChunk)}"]`);
+        if (!card) return;
+        card.scrollIntoView({ block: 'center', behavior: 'smooth' });
+        card.classList.remove('flash');
+        void card.offsetWidth;
+        card.classList.add('flash');
+        setTimeout(() => card.classList.remove('flash'), 1400);
+      });
+      sheet.querySelector('#arc-quiz')?.addEventListener('click', (e) => {
+        const opt = e.target.closest('.opt');
+        if (!opt || opt.disabled) return;
+        const qi = Number(opt.dataset.qi);
+        if (picks[qi] !== undefined) return;
+        picks[qi] = Number(opt.dataset.oi);
+        const host = sheet.querySelector('#arc-quiz');
+        if (host) host.innerHTML = quizHtml();
+      });
+    },
   });
 }
 
@@ -2639,7 +2847,7 @@ function settingsHtml(focus) {
   </section>
   <section class="set-sec about">
     <h3>${icon('sprout', 17)} Giới thiệu</h3>
-    <p class="set-note"><b>Mầm</b> · Tiếng Anh tự mọc mỗi ngày. Bản 1.2.<br>Học bằng nghe, đọc và gặp lại — không ngữ pháp, không học thuộc.</p>
+    <p class="set-note"><b>Mầm</b> · Tiếng Anh tự mọc mỗi ngày. Bản 1.3.<br>Học bằng nghe, đọc và gặp lại — không ngữ pháp, không học thuộc.</p>
   </section>`;
 }
 

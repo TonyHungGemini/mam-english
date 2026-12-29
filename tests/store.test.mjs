@@ -28,6 +28,9 @@ import {
   chatHistoryForAI,
   markTalkDone,
   talkDoneCount,
+  archiveStory,
+  findArchivedStory,
+  removeArchivedStory,
 } from '../js/store.js';
 import { STORIES, TOPICS } from '../js/content.js';
 import { TALKS } from '../js/talks.data.js';
@@ -292,4 +295,68 @@ test('pushChat caps history and chatHistoryForAI filters notes', () => {
     { role: 'model', text: 'Hi there!' },
     { role: 'model', text: 'Still here?' },
   ]);
+});
+
+test('archiveStory keeps full stories newest first and counts re-reads', () => {
+  const st = defaultState();
+  assert.deepEqual(st.stories, []);
+  const s1 = STORIES[0];
+  const e1 = archiveStory(st, s1, '2026-12-28', 5);
+  assert.equal(st.stories.length, 1);
+  assert.equal(e1.id, s1.id);
+  assert.equal(e1.times, 1);
+  assert.equal(e1.readAt, '2026-12-28');
+  assert.equal(e1.story.title, s1.title);
+  assert.equal(e1.story.body, s1.body);
+  assert.equal(e1.story.chunks.length, s1.chunks.length);
+  assert.deepEqual(e1.story.questions, s1.questions);
+
+  const ai = {
+    id: 'ai_demo',
+    source: 'ai',
+    level: 2,
+    topic: 'daily',
+    title: 'A Quiet Morning',
+    titleVi: 'Buổi sáng yên ả',
+    body: 'One morning I woke up early and made tea for everyone at home.',
+    chunks: [{ en: 'woke up early', vi: 'dậy sớm', note: '', hint: 'I woke up early...' }],
+    questions: [{ q: 'What did I make?', options: ['Tea', 'Coffee'], answer: 0, why: 'made tea' }],
+  };
+  archiveStory(st, ai, '2026-12-29', 4);
+  assert.equal(st.stories.length, 2);
+  assert.equal(st.stories[0].id, 'ai_demo');
+  assert.equal(st.stories[0].story.source, 'ai');
+
+  const again = archiveStory(st, s1, '2026-12-29', 3);
+  assert.equal(st.stories.length, 2);
+  assert.equal(st.stories[0].id, s1.id);
+  assert.equal(again.times, 2);
+  assert.equal(again.readAt, '2026-12-28');
+  assert.equal(again.lastReadAt, '2026-12-29');
+  assert.equal(again.minutes, 5);
+
+  assert.equal(archiveStory(st, { id: 'bad', title: '', body: '' }), null);
+  assert.equal(st.stories.length, 2);
+});
+
+test('archived stories are found, removed, capped and survive backup', () => {
+  const st = defaultState();
+  for (let i = 0; i < 70; i++) {
+    archiveStory(st, { id: `s${i}`, title: `Story ${i}`, body: `Body ${i}`, chunks: [], questions: [] }, '2026-12-29', 1);
+  }
+  assert.equal(st.stories.length, 60);
+  assert.equal(st.stories[0].id, 's69');
+  assert.equal(findArchivedStory(st, 's10').story.title, 'Story 10');
+  assert.equal(findArchivedStory(st, 'nope'), null);
+
+  const back = JSON.parse(exportBackup(st));
+  assert.equal(back.stories.length, 60);
+  back.stories.push({ id: 'junk' });
+  const imported = importBackup(JSON.stringify(back));
+  assert.equal(imported.stories.length, 60);
+  assert.equal(imported.stories[0].story.title, 'Story 69');
+
+  assert.equal(removeArchivedStory(st, 's69'), true);
+  assert.equal(removeArchivedStory(st, 's69'), false);
+  assert.equal(st.stories.length, 59);
 });

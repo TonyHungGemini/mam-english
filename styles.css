@@ -1727,6 +1727,37 @@ a {
   color: var(--green-deep);
 }
 
+/* ---- Story reader (Truyện đã đọc) ---- */
+
+.sheet-reader {
+  max-height: 92dvh;
+  padding-top: 10px;
+}
+
+.sheet-reader .sheet-head p.eyebrow {
+  margin: 0;
+}
+
+.arc-date {
+  margin: 6px 0 0;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--ink-3);
+}
+
+.arc-sec {
+  margin: 24px 0 10px;
+}
+
+.chunk-card.flash {
+  border-color: var(--green);
+  box-shadow: 0 0 0 2px var(--green-soft);
+}
+
+.nb-story {
+  cursor: pointer;
+}
+
 /* ---- Settings sheet ---- */
 
 .sheet-settings {

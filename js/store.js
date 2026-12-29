@@ -7,6 +7,7 @@ export const STORAGE_KEY = 'mam_state_v1';
 export const INTERVALS = [1, 3, 7, 14, 30, 60];
 const MAX_DONE_DATES = 400;
 const MAX_CHATS = 80;
+const MAX_STORIES = 60;
 
 function pad(n) {
   return String(n).padStart(2, '0');
@@ -62,6 +63,7 @@ export function defaultState() {
     recentTitles: [],
     phrases: [],
     lines: [],
+    stories: [],
     chats: [],
     chatScene: 'free',
     session: null,
@@ -91,6 +93,7 @@ function mergeState(base, saved) {
   out.recentTitles = Array.isArray(saved.recentTitles) ? saved.recentTitles : [];
   out.phrases = Array.isArray(saved.phrases) ? saved.phrases : [];
   out.lines = Array.isArray(saved.lines) ? saved.lines : [];
+  out.stories = (Array.isArray(saved.stories) ? saved.stories : []).map(cleanArchiveEntry).filter(Boolean);
   out.chats = Array.isArray(saved.chats) ? saved.chats : [];
   out.chatScene = typeof saved.chatScene === 'string' ? saved.chatScene : 'free';
   out.session = saved.session && typeof saved.session === 'object' ? saved.session : null;
@@ -288,6 +291,96 @@ export function addLine(state, en, storyTitle = '', today = todayStr()) {
 export function removeLine(state, id) {
   const i = state.lines.findIndex((l) => l.id === id);
   if (i >= 0) state.lines.splice(i, 1);
+}
+
+function cleanStory(story) {
+  if (!story || typeof story !== 'object') return null;
+  const id = String(story.id || '').trim();
+  const title = String(story.title || '').trim();
+  const body = String(story.body || '').trim();
+  if (!id || !title || !body) return null;
+  const chunks = (Array.isArray(story.chunks) ? story.chunks : [])
+    .map((c) => ({
+      en: String(c?.en || '').trim(),
+      vi: String(c?.vi || '').trim(),
+      note: String(c?.note || '').trim(),
+      hint: String(c?.hint || '').trim(),
+    }))
+    .filter((c) => c.en && c.vi);
+  const questions = (Array.isArray(story.questions) ? story.questions : [])
+    .map((q) => ({
+      q: String(q?.q || '').trim(),
+      options: (Array.isArray(q?.options) ? q.options : []).map((o) => String(o || '').trim()).filter(Boolean).slice(0, 4),
+      answer: Number(q?.answer),
+      why: String(q?.why || '').trim(),
+    }))
+    .filter((q) => q.q && q.options.length >= 2 && Number.isInteger(q.answer) && q.answer >= 0 && q.answer < q.options.length);
+  return {
+    id,
+    source: story.source === 'ai' ? 'ai' : 'offline',
+    level: Number(story.level) || null,
+    topic: String(story.topic || ''),
+    title,
+    titleVi: String(story.titleVi || '').trim(),
+    body,
+    chunks,
+    questions,
+    wordCount: Number(story.wordCount) || 0,
+  };
+}
+
+function cleanArchiveEntry(entry) {
+  const story = cleanStory(entry?.story);
+  if (!story) return null;
+  const readAt = String(entry.readAt || entry.lastReadAt || '');
+  return {
+    id: story.id,
+    story,
+    readAt,
+    lastReadAt: String(entry.lastReadAt || readAt),
+    times: Math.max(1, Number(entry.times) || 1),
+    minutes: Math.max(0, Number(entry.minutes) || 0),
+  };
+}
+
+/** Cất truyện vừa đọc xong vào kệ "Truyện đã đọc" (mới nhất đứng đầu). */
+export function archiveStory(state, story, readAt = todayStr(), minutes = 0) {
+  if (!Array.isArray(state.stories)) state.stories = [];
+  const clean = cleanStory(story);
+  if (!clean) return null;
+  const list = state.stories;
+  const i = list.findIndex((e) => e && e.id === clean.id);
+  const mins = Math.max(0, Math.round(Number(minutes) || 0));
+  let entry;
+  if (i >= 0) {
+    const prev = list[i];
+    list.splice(i, 1);
+    entry = {
+      id: clean.id,
+      story: clean,
+      readAt: prev.readAt || readAt,
+      lastReadAt: readAt,
+      times: (Number(prev.times) || 1) + 1,
+      minutes: Math.max(Number(prev.minutes) || 0, mins),
+    };
+  } else {
+    entry = { id: clean.id, story: clean, readAt, lastReadAt: readAt, times: 1, minutes: mins };
+  }
+  list.unshift(entry);
+  if (list.length > MAX_STORIES) list.splice(MAX_STORIES);
+  return entry;
+}
+
+export function findArchivedStory(state, id) {
+  return (state.stories || []).find((e) => e && e.id === id) || null;
+}
+
+export function removeArchivedStory(state, id) {
+  if (!Array.isArray(state.stories)) return false;
+  const i = state.stories.findIndex((e) => e && e.id === id);
+  if (i < 0) return false;
+  state.stories.splice(i, 1);
+  return true;
 }
 
 export function recordStorySeen(state, story, today = todayStr()) {
