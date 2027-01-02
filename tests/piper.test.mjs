@@ -99,6 +99,13 @@ test('speechEngine prefers Gemini when available, then stored free voice, then m
   assert.equal(speechEngine({ ...base, voice: azureVoiceKey, hasAzure: true, azureDown: true, localStored: true }), 'local');
   assert.equal(speechEngine({ ...base, voice: azureVoiceKey, hasAzure: true, online: false }), 'machine');
   assert.equal(speechEngine({ ...base, voice: azureVoiceKey, hasAzure: true, hasAI: false }), 'azure');
+
+  const edgeVoiceKey = 'azure:en-US-AvaNeural';
+  assert.equal(speechEngine({ ...base, voice: edgeVoiceKey, hasEdge: true, hasAzure: false }), 'azure');
+  assert.equal(speechEngine({ ...base, voice: edgeVoiceKey, hasEdge: true, hasAzure: false, online: false, localStored: true }), 'azure');
+  assert.equal(speechEngine({ ...base, voice: edgeVoiceKey, hasEdge: true, hasAzure: false, azureDown: true }), 'azure');
+  assert.equal(speechEngine({ ...base, voice: edgeVoiceKey, hasEdge: false, hasAzure: false }), 'machine');
+  assert.equal(speechEngine({ ...base, voice: edgeVoiceKey, hasEdge: false, hasAzure: false, localStored: true }), 'local');
 });
 
 test('fallbackAfterGemini only uses the free voice when it can actually run', () => {

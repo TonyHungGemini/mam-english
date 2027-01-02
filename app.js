@@ -44,7 +44,7 @@ import {
   pushChat,
   chatHistoryForAI,
 } from './js/store.js';
-import { AI_MODELS, DEFAULT_MODEL, generateStory, explainWord, chatReply, testKey } from './js/ai.js';
+import { AIError, AI_MODELS, DEFAULT_MODEL, generateStory, explainWord, chatReply, testKey } from './js/ai.js';
 import {
   speechSupported,
   getEnglishVoices,
@@ -80,11 +80,17 @@ import {
   AZURE_REGIONS,
   AZURE_DEFAULT_VOICE,
   AZURE_FREE_VOICE,
+  AZURE_TEST_TEXT,
+  VOICE_TEST_TEXT,
+  EDGE_VOICE_IDS,
   isAzureVoice,
   azureVoiceId,
   azureVoice,
   azureVoiceLabel,
   azureTts,
+  isEdgeBundledVoice,
+  edgeClipBundled,
+  edgeBundledTts,
   normalizeRegion,
   regionValid,
 } from './js/azure.js';
@@ -164,6 +170,7 @@ let geminiDownDay = '';
 let geminiDownNotedDay = '';
 let azureDownDay = '';
 let azureDownNotedDay = '';
+let edgeMissNotedDay = '';
 
 function stopTts() {
   if (ttsCtrl) {
@@ -347,6 +354,7 @@ async function speakText(text, { rateMul = 1, onState } = {}) {
     voice,
     hasAI: hasAI(),
     hasAzure: hasAzure(),
+    hasEdge: isAzureVoice(voice) && isEdgeBundledVoice(azureVoiceId(voice)),
     online,
     geminiDown: geminiDownDay === day,
     azureDown: azureDownDay === day,
@@ -375,21 +383,43 @@ async function speakText(text, { rateMul = 1, onState } = {}) {
     const ctrl = new AbortController();
     ttsCtrl = ctrl;
     try {
-      const blob = isAz
-        ? await azureTts({
-            key: S.settings.azureKey,
-            region: S.settings.azureRegion,
-            voice: azureVoiceId(voice),
-            text: content,
-            signal: ctrl.signal,
-          })
-        : await geminiTts({
-            key: S.settings.aiKey,
-            models: TTS_MODELS,
-            voice,
-            text: content,
-            signal: ctrl.signal,
-          });
+      let blob = null;
+      if (isAz) {
+        if (edgeClipBundled(ckey)) {
+          try {
+            blob = await edgeBundledTts({ key: ckey, signal: ctrl.signal });
+          } catch (e) {
+            if (e?.code === 'aborted') throw e;
+            blob = null;
+          }
+        }
+        if (!blob) {
+          if (hasAzure() && online && azureDownDay !== day) {
+            blob = await azureTts({
+              key: S.settings.azureKey,
+              region: S.settings.azureRegion,
+              voice: azureVoiceId(voice),
+              text: content,
+              signal: ctrl.signal,
+            });
+          } else {
+            throw new AIError(
+              'noclip',
+              !edgeClipBundled(ckey)
+                ? 'Câu này chưa có giọng Edge lưu sẵn — Mầm đọc bằng giọng máy nhé.'
+                : 'Chưa tải được giọng Edge lúc này — Mầm đọc bằng giọng máy nhé.'
+            );
+          }
+        }
+      } else {
+        blob = await geminiTts({
+          key: S.settings.aiKey,
+          models: TTS_MODELS,
+          voice,
+          text: content,
+          signal: ctrl.signal,
+        });
+      }
       if (seq !== voiceSeq) return false;
       url = await saveTtsBlob(ckey, blob);
     } catch (e) {
@@ -402,18 +432,30 @@ async function speakText(text, { rateMul = 1, onState } = {}) {
         }
         if (ttsCtrl === ctrl) ttsCtrl = null;
         const fb = fallbackAfterGemini({ online, localSupported: local, localStored: await localReady() });
+        const edgeFree = e?.code === 'noclip' && !hasAzure();
         if (fb === 'local') {
           if (!(await localReady())) {
             const ok = confirm(
-              `Giọng ${cloudName} đang hết lượt hoặc chưa dùng được. Tải giọng miễn phí (~60 MB, chỉ một lần) để Mầm đọc tiếp không giới hạn lượt nhé?`
+              edgeFree
+                ? 'Câu này chưa có giọng Edge lưu sẵn (giọng Edge miễn phí chỉ có cho truyện, cụm từ và đoạn giao tiếp offline). Tải giọng Piper (~60 MB, chỉ một lần) để đọc mọi câu không giới hạn lượt nhé?'
+                : `Giọng ${cloudName} đang hết lượt hoặc chưa dùng được. Tải giọng miễn phí (~60 MB, chỉ một lần) để Mầm đọc tiếp không giới hạn lượt nhé?`
             );
             if (!ok) {
-              toast('Mầm dùng giọng máy cho đoạn này. Có thể chọn giọng miễn phí trong Cài đặt.');
+              toast(
+                edgeFree
+                  ? 'Mầm dùng giọng máy cho câu này. Có thể chọn giọng Piper trong Cài đặt để đọc mọi câu miễn phí.'
+                  : 'Mầm dùng giọng máy cho đoạn này. Có thể chọn giọng miễn phí trong Cài đặt.'
+              );
               onState?.('playing');
               return speakMachine(content, speed);
             }
           }
-          if (isAz ? azureDownNotedDay !== day : geminiDownNotedDay !== day) {
+          if (edgeFree) {
+            if (edgeMissNotedDay !== day) {
+              edgeMissNotedDay = day;
+              toast('Câu này chưa có giọng Edge lưu sẵn — Mầm đọc bằng giọng miễn phí trong máy.');
+            }
+          } else if (isAz ? azureDownNotedDay !== day : geminiDownNotedDay !== day) {
             if (isAz) azureDownNotedDay = day;
             else geminiDownNotedDay = day;
             toast(
@@ -2848,6 +2890,14 @@ function settingsHtml(focus) {
     ),
   ].join('');
   const ttsVoice = st.ttsVoice || DEFAULT_TTS_VOICE;
+  const edgeGroup = `<optgroup label="Miễn phí — Edge TTS (Microsoft), không cần khoá">${EDGE_VOICE_IDS.map(
+    (id) => azureVoice(id)
+  )
+    .filter(Boolean)
+    .map(
+      (v) => `<option value="${esc(AZURE_PREFIX + v.id)}" ${AZURE_PREFIX + v.id === ttsVoice ? 'selected' : ''}>${esc(azureVoiceLabel(v.id))}</option>`
+    )
+    .join('')}</optgroup>`;
   const localGroup = `<optgroup label="Miễn phí — trong máy, không giới hạn lượt">${PIPER_VOICES.map(
     (v) => `<option value="${esc(PIPER_PREFIX + v.id)}" ${PIPER_PREFIX + v.id === ttsVoice ? 'selected' : ''}>${esc(localVoiceLabel(v.id))}</option>`
   ).join('')}</optgroup>`;
@@ -2857,10 +2907,12 @@ function settingsHtml(focus) {
         .map((v) => `<option value="${esc(v.id)}" ${v.id === ttsVoice ? 'selected' : ''}>${esc(voiceLabel(v.id))}</option>`)
         .join('')}</optgroup>`
   ).join('');
-  const azureGroup = `<optgroup label="Azure — giọng Microsoft${hasAzure() ? '' : ' (cần khoá)'}">${AZURE_VOICES.map(
-    (v) => `<option value="${esc(AZURE_PREFIX + v.id)}" ${AZURE_PREFIX + v.id === ttsVoice ? 'selected' : ''}>${esc(azureVoiceLabel(v.id))}</option>`
-  ).join('')}</optgroup>`;
-  const ttsVoiceOpts = localGroup + geminiGroups + azureGroup;
+  const azureGroup = `<optgroup label="Azure — giọng Microsoft${hasAzure() ? '' : ' (cần khoá)'}">${AZURE_VOICES.filter(
+    (v) => !isEdgeBundledVoice(v.id)
+  )
+    .map((v) => `<option value="${esc(AZURE_PREFIX + v.id)}" ${AZURE_PREFIX + v.id === ttsVoice ? 'selected' : ''}>${esc(azureVoiceLabel(v.id))}</option>`)
+    .join('')}</optgroup>`;
+  const ttsVoiceOpts = edgeGroup + localGroup + geminiGroups + azureGroup;
   const curAzVoice = isAzureVoice(ttsVoice) && azureVoice(azureVoiceId(ttsVoice)) ? azureVoiceId(ttsVoice) : AZURE_DEFAULT_VOICE;
   const reminderTime = normalizeReminderTime(st.reminderTime || REMINDER_DEFAULT_TIME);
   return `
@@ -2941,7 +2993,7 @@ function settingsHtml(focus) {
   </section>
   <section class="set-sec">
     <h3>${icon('volume', 17)} Giọng đọc</h3>
-    <p class="set-note">Giọng <b>miễn phí</b> (mã nguồn mở Piper) đọc ngay trong máy: không giới hạn lượt, không cần khoá, chỉ tải giọng (~60 MB) một lần khi nghe lần đầu. Giọng <b>Gemini</b> tự nhiên hơn nhưng khoá miễn phí chỉ có chừng 10–20 lượt mỗi ngày — hết lượt Mầm tự chuyển sang giọng miễn phí trong máy. Giọng <b>Azure</b> (Microsoft) dùng khoá + vùng Azure, hết lượt hoặc lỗi cũng tự chuyển sang giọng miễn phí trong máy.</p>
+    <p class="set-note">Giọng <b>Edge TTS</b> (Microsoft) miễn phí, không cần khoá: Mầm có sẵn giọng neural đọc mọi truyện, cụm từ và đoạn giao tiếp offline (câu do AI viết mới sẽ tự chuyển sang giọng khác, hoặc dùng khoá Azure nếu có). Giọng <b>miễn phí</b> Piper (mã nguồn mở) đọc mọi câu ngay trong máy: không giới hạn lượt, không cần khoá, chỉ tải giọng (~60 MB) một lần khi nghe lần đầu. Giọng <b>Gemini</b> tự nhiên hơn nhưng khoá miễn phí chỉ có chừng 10–20 lượt mỗi ngày — hết lượt Mầm tự chuyển sang giọng miễn phí trong máy. Giọng <b>Azure</b> (Microsoft) dùng khoá + vùng Azure, hết lượt hoặc lỗi cũng tự chuyển sang giọng miễn phí trong máy.</p>
     <label class="field"><span>Chất giọng</span><select id="set-tts-voice">${ttsVoiceOpts}</select></label>
     <p class="set-status" id="tts-free-status"></p>
     <label class="field"><span>${hasAI() ? 'Giọng máy dự phòng' : 'Giọng tiếng Anh trong máy'}</span><select id="set-voice">${voiceOpts}</select></label>
@@ -2963,7 +3015,7 @@ function settingsHtml(focus) {
   </section>
   <section class="set-sec about">
     <h3>${icon('sprout', 17)} Giới thiệu</h3>
-    <p class="set-note"><b>Mầm</b> · Tiếng Anh tự mọc mỗi ngày. Bản 1.6.<br>Học bằng nghe, đọc và gặp lại — không ngữ pháp, không học thuộc.</p>
+    <p class="set-note"><b>Mầm</b> · Tiếng Anh tự mọc mỗi ngày. Bản 1.7.<br>Học bằng nghe, đọc và gặp lại — không ngữ pháp, không học thuộc.</p>
   </section>`;
 }
 
@@ -3025,7 +3077,6 @@ function bindSettings(sheet, focus) {
   const azRegionInput = q('#set-azure-region');
   const azVoiceSel = q('#set-azure-voice');
   const azResult = q('#azure-test-result');
-  const AZURE_TEST_TEXT = 'Hello! This is how I sound.';
   q('#btn-toggle-azure-key')?.addEventListener('click', () => {
     if (azKeyInput) azKeyInput.type = azKeyInput.type === 'password' ? 'text' : 'password';
   });
@@ -3091,7 +3142,9 @@ function bindSettings(sheet, focus) {
   q('#btn-azure-clear')?.addEventListener('click', () => {
     S.settings.azureKey = '';
     S.settings.azureRegion = '';
-    if (isAzureVoice(S.settings.ttsVoice)) S.settings.ttsVoice = DEFAULT_TTS_VOICE;
+    if (isAzureVoice(S.settings.ttsVoice) && !isEdgeBundledVoice(azureVoiceId(S.settings.ttsVoice))) {
+      S.settings.ttsVoice = DEFAULT_TTS_VOICE;
+    }
     persist();
     openSettings('azure');
     toast('Đã xoá khoá Azure.');
@@ -3175,6 +3228,12 @@ function bindSettings(sheet, focus) {
     const cur = S.settings.ttsVoice || DEFAULT_TTS_VOICE;
     if (!isLocalVoice(cur)) {
       if (isAzureVoice(cur)) {
+        if (isEdgeBundledVoice(azureVoiceId(cur))) {
+          freeStatus.textContent = hasAzure()
+            ? 'Giọng Edge TTS miễn phí (không cần khoá) đọc sẵn mọi truyện, cụm từ và đoạn giao tiếp offline; câu do AI viết dùng khoá Azure đã lưu.'
+            : 'Giọng Edge TTS miễn phí, không cần khoá: đọc mọi truyện, cụm từ và đoạn giao tiếp offline (lần đầu nghe câu nào sẽ tải clip giọng đó về máy). Câu do AI viết sẽ tự chuyển sang giọng miễn phí khác.';
+          return;
+        }
         freeStatus.textContent = hasAzure()
           ? 'Giọng Azure dùng khoá + vùng đã lưu; hết lượt hoặc lỗi Mầm tự chuyển sang giọng miễn phí trong máy.'
           : 'Giọng Azure cần khoá và vùng Azure — thêm ở mục “Giọng Azure” phía trên nhé.';
@@ -3219,14 +3278,11 @@ function bindSettings(sheet, focus) {
       return;
     }
     setTestLabel(true);
-    await speakText(
-      'Hello! This is how I sound. Let us read a little story together — a quiet morning in the garden.',
-      {
-        onState: (st, msg) => {
-          if (testBtn.classList.contains('playing')) setTestLabel(true, st, msg);
-        },
-      }
-    );
+    await speakText(VOICE_TEST_TEXT, {
+      onState: (st, msg) => {
+        if (testBtn.classList.contains('playing')) setTestLabel(true, st, msg);
+      },
+    });
     setTestLabel(false);
     refreshFreeStatus();
   });

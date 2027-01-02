@@ -73,17 +73,19 @@ import { isAzureVoice } from './azure.js';
 /**
  * Chọn nguồn đọc cho một đoạn:
  * - giọng miễn phí được chọn → đọc trong máy (khi trình duyệt hỗ trợ)
- * - giọng Azure HD → Azure khi có khoá + vùng, có mạng và chưa lỗi hôm nay
+ * - giọng Azure/Edge TTS → Azure khi có khoá + vùng, có mạng và chưa lỗi hôm nay;
+ *   riêng giọng Edge TTS có clip đóng gói sẵn thì đọc được không cần khoá
  * - giọng Gemini → Gemini khi có khoá, có mạng và chưa hết lượt hôm nay
  * - còn lại → giọng miễn phí đã tải sẵn (nếu có), không thì giọng trong máy
  */
-export function speechEngine({ voice, hasAI, hasAzure = false, online, geminiDown, azureDown = false, localSupported, localStored }) {
+export function speechEngine({ voice, hasAI, hasAzure = false, hasEdge = false, online, geminiDown, azureDown = false, localSupported, localStored }) {
   if (isLocalVoice(voice)) {
     if (!localSupported) return 'machine';
     if (!online && !localStored) return 'machine';
     return 'local';
   }
   if (isAzureVoice(voice)) {
+    if (hasEdge) return 'azure';
     if (hasAzure && online && !azureDown) return 'azure';
     if (localSupported && localStored) return 'local';
     return 'machine';

@@ -1,8 +1,12 @@
 import { AIError } from './ai.js';
+import { EDGE_CLIPS } from './edgeclips.data.js';
+import { ttsCacheKey } from './tts.js';
 
 export const AZURE_PREFIX = 'azure:';
 export const AZURE_OUTPUT_FORMAT = 'audio-24khz-96kbitrate-mono-mp3';
 export const AZURE_DEFAULT_VOICE = 'en-US-Ava:DragonHDLatestNeural';
+export const AZURE_TEST_TEXT = 'Hello! This is how I sound.';
+export const VOICE_TEST_TEXT = 'Hello! This is how I sound. Let us read a little story together — a quiet morning in the garden.';
 
 export const AZURE_REGIONS = [
   'eastus',
@@ -164,4 +168,85 @@ export async function azureTts({
   const bytes = new Uint8Array(await res.arrayBuffer());
   if (!bytes.length) throw new AIError('empty', 'Giọng đọc chưa sinh ra được. Thử lại nhé.');
   return new Blob([bytes], { type: 'audio/mpeg' });
+}
+
+/* ---------- Edge TTS: clip giọng neural Microsoft đóng gói sẵn, miễn phí, không cần khoá ---------- */
+
+/** Các giọng neural Microsoft có clip Edge TTS đóng gói sẵn trong app. */
+export const EDGE_VOICE_IDS = ['en-US-AvaNeural', 'en-US-AndrewNeural', 'en-GB-SoniaNeural', 'en-GB-RyanNeural'];
+
+const EDGE_CLIP_SET = new Map(
+  Object.entries(EDGE_CLIPS || {}).map(([voice, hashes]) => [voice, new Set(Array.isArray(hashes) ? hashes : [])])
+);
+
+/** Khoá cache giọng Edge TTS cho một đoạn văn (trùng khoá của giọng Azure cùng tên). */
+export function edgeCacheKey(text, voiceId) {
+  const id = azureVoiceId(voiceId) || String(voiceId || '');
+  return ttsCacheKey(text, AZURE_PREFIX + id);
+}
+
+/** Giọng này có clip Edge TTS đóng gói sẵn không (nhận cả dạng azure:... lẫn id trần). */
+export function isEdgeBundledVoice(voice) {
+  const id = azureVoiceId(voice) || String(voice || '');
+  return EDGE_VOICE_IDS.includes(id) && (EDGE_CLIP_SET.get(id)?.size || 0) > 0;
+}
+
+function parseEdgeKey(key) {
+  const m = /^azure:([^|]+)\|([0-9a-z]+)$/.exec(String(key || ''));
+  return m ? { voice: m[1], hash: m[2] } : null;
+}
+
+/** Số clip giọng neural Microsoft (Edge TTS) đã đóng gói sẵn trong app. */
+export function edgeBundleSize() {
+  let n = 0;
+  for (const set of EDGE_CLIP_SET.values()) n += set.size;
+  return n;
+}
+
+/** Khoá cache này có clip Edge TTS đóng gói sẵn không. */
+export function edgeClipBundled(key) {
+  const p = parseEdgeKey(key);
+  return !!(p && EDGE_CLIP_SET.get(p.voice)?.has(p.hash));
+}
+
+/** Đường dẫn tương đối của clip Edge TTS, hoặc '' nếu không có. */
+export function edgeBundledClipPath(key) {
+  const p = parseEdgeKey(key);
+  if (!p || !EDGE_CLIP_SET.get(p.voice)?.has(p.hash)) return '';
+  return `audio/edge/${p.voice}/${p.hash}.mp3`;
+}
+
+/** Tải clip giọng neural đã đóng gói sẵn (Edge TTS, miễn phí, không cần khoá). */
+export async function edgeBundledTts({ key, timeoutMs = 15000, signal, fetchImpl = fetch } = {}) {
+  const rel = edgeBundledClipPath(key);
+  if (!rel) throw new AIError('nokey', 'Câu này chưa có giọng Edge lưu sẵn trong máy.');
+  if (signal?.aborted) throw new AIError('aborted', 'Đã dừng.');
+  const url = typeof document !== 'undefined' && document.baseURI ? new URL(rel, document.baseURI).href : rel;
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort('timeout'), timeoutMs);
+  const onAbort = () => ctrl.abort('external');
+  if (signal) {
+    if (signal.aborted) ctrl.abort('external');
+    else signal.addEventListener('abort', onAbort, { once: true });
+  }
+  const notLoaded = new AIError('bundle', 'Chưa tải được giọng Edge về máy — cần mạng cho lần đầu nghe câu này.');
+  let buf;
+  try {
+    const res = await fetchImpl(url, { signal: ctrl.signal });
+    if (!res || !res.ok) throw notLoaded;
+    buf = await res.arrayBuffer();
+  } catch (e) {
+    if (signal?.aborted) throw new AIError('aborted', 'Đã dừng.');
+    if (e?.code === 'bundle') throw e;
+    throw notLoaded;
+  } finally {
+    clearTimeout(timer);
+    if (signal) signal.removeEventListener('abort', onAbort);
+  }
+  if (!buf || buf.byteLength < 64) throw new AIError('empty', 'Giọng Edge chưa sinh ra được. Thử lại nhé.');
+  const p = parseEdgeKey(key);
+  const blob = new Blob([buf], { type: 'audio/mpeg' });
+  blob.edgeVoice = p?.voice || '';
+  blob.edgeBundled = true;
+  return blob;
 }
